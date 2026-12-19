@@ -119,6 +119,17 @@ fn name(p: Placed, owner: Owner, lang: Lang) -> String {
     }
 }
 
+/// Hint that points at one of the player's pieces.
+pub fn look_at(piece: Placed, lang: Lang) -> String {
+    let piece = name(piece, Player, lang);
+    match lang {
+        Lang::En => format!("Look at {piece}."),
+        Lang::Es => format!("Fíjate en {piece}."),
+        Lang::Ja => format!("{piece}に注目しましょう。"),
+        Lang::Zh => format!("注意{piece}。"),
+    }
+}
+
 /// Spanish "a" before a name, contracted with "el": "al rey", "a la torre".
 fn es_to(name: &str) -> String {
     match name.strip_prefix("el ") {

@@ -360,6 +360,17 @@ fn explain_error(
     })
 }
 
+/// Why a move is bad on its own account, without mentioning what should have been played.
+pub fn why_it_fails(before: &Position, played: ChessMove) -> Option<Reason> {
+    let after = before.make_move_unchecked(played);
+    let reply = ai::analyze_position(&after, COACH_DEPTH - 1, COACH_TIME_MS);
+    let mv = reply.best_move?;
+    if let Some(moves) = ai::mate_in(reply.score_cp) {
+        return Some(Reason::AllowsMate { moves, san: after.move_to_san(mv) });
+    }
+    explain_reply(before, played, &after, mv)
+}
+
 /// Explains how the opponent's best `reply` wins material, if it does.
 fn explain_reply(
     before: &Position,

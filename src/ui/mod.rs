@@ -2,6 +2,7 @@ pub mod board_renderers;
 pub mod chess_renderer;
 mod job;
 mod persistence;
+mod puzzles;
 pub mod sprites_3d;
 pub mod theme;
 
@@ -14,6 +15,7 @@ use crate::games::chess::academy::{all_lessons, lessons_in_track, ChessTrack};
 use crate::games::chess::ai;
 use crate::games::chess::board::{localize_san, ChessMove, Color, GameStatus, PieceKind, Position};
 use crate::games::chess::coach::{self, CoachFeedback};
+use crate::games::chess::puzzles::Trainer;
 use crate::games::chinese_checkers::{cc_lessons, CcBoard, CcMove, CcPlayer, CcStatus, Hex};
 use crate::games::go::{go_lessons, GoBoard, Stone};
 use crate::games::gomoku::{gomoku_lessons, GomokuBoard, GomokuStatus, GomokuStone};
@@ -23,6 +25,7 @@ use crate::ui::board_renderers::BoardPointerAction;
 use crate::ui::chess_renderer::{draw_piece_preview, render_chess_board, ArrowKind, ChessBoardAction, ChessRenderOptions};
 use crate::ui::sprites_3d::Sprites3D;
 use crate::ui::job::{Job, JobState};
+use crate::ui::puzzles::PuzzleRun;
 use crate::ui::theme::ThemeKind;
 
 /// Position, SAN and UCI move lists, and last move, as they were before a move.
@@ -73,6 +76,11 @@ pub struct ChessAcademyApp {
     chess_lesson_hint_level: u8,
     chess_lesson_done: bool,
     chess_lesson_msg: Option<(bool, String)>,
+    /// The Academy shows the exercises instead of a lesson.
+    puzzles_open: bool,
+    /// `None` when the chosen theme has no exercises left.
+    puzzle: Option<PuzzleRun>,
+    trainer: Trainer,
 
     // --- Checkers state ---
     chk_board: CheckersBoard,
@@ -161,6 +169,9 @@ impl ChessAcademyApp {
             chess_lesson_hint_level: 0,
             chess_lesson_done: false,
             chess_lesson_msg: None,
+            puzzles_open: false,
+            puzzle: None,
+            trainer: Trainer::default(),
 
             chk_board: CheckersBoard::new(),
             chk_selected: None,
@@ -241,7 +252,7 @@ impl ChessAcademyApp {
         self.go_hint_job = None;
         self.mode = AppMode::Academy;
         match self.game {
-            GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
+            GameKind::Chess => self.resume_chess_academy(),
             GameKind::Checkers => self.load_checkers_lesson(self.chk_lesson_idx),
             GameKind::ChineseCheckers => self.load_cc_lesson(self.cc_lesson_idx),
             GameKind::Go => self.load_go_lesson(self.go_lesson_idx),
@@ -305,7 +316,18 @@ impl ChessAcademyApp {
         self.chess_ai_job = None;
     }
 
+    /// Back to the exercise or lesson the player was at.
+    fn resume_chess_academy(&mut self) {
+        if self.puzzles_open {
+            self.resume_puzzle();
+        } else {
+            self.load_chess_lesson(self.chess_lesson_idx);
+        }
+    }
+
     fn load_chess_lesson(&mut self, idx: usize) {
+        self.puzzles_open = false;
+        self.puzzle = None;
         let lessons = all_lessons();
         let clamped = idx.min(lessons.len() - 1);
         let lesson = &lessons[clamped];
@@ -377,6 +399,10 @@ impl ChessAcademyApp {
     }
 
     fn handle_chess_academy_move(&mut self, mv: ChessMove) {
+        if self.puzzles_open {
+            self.handle_puzzle_move(mv);
+            return;
+        }
         let lesson = &all_lessons()[self.chess_lesson_idx];
         if self.chess_lesson_done || self.chess_lesson_step >= lesson.steps.len() {
             return;
@@ -547,7 +573,7 @@ impl ChessAcademyApp {
             self.chess_dragging = None;
             return;
         }
-        if self.mode == AppMode::Academy && self.chess_lesson_done {
+        if self.mode == AppMode::Academy && !self.chess_academy_awaits_player() {
             self.chess_dragging = None;
             return;
         }
@@ -587,6 +613,14 @@ impl ChessAcademyApp {
                     // If dropped on the same square or illegal square, keep selected for click-to-move!
                 }
             }
+        }
+    }
+
+    fn chess_academy_awaits_player(&self) -> bool {
+        if self.puzzles_open {
+            self.puzzle.as_ref().is_some_and(PuzzleRun::awaits_player)
+        } else {
+            !self.chess_lesson_done
         }
     }
 
@@ -898,6 +932,7 @@ impl eframe::App for ChessAcademyApp {
         self.poll_chess_coach(ctx);
         self.poll_board_ais(ctx);
         self.poll_hints(ctx);
+        self.poll_puzzle(ctx);
         if self.sprites.is_none() {
             self.sprites = Some(Sprites3D::bake(ctx));
         }
@@ -942,7 +977,7 @@ impl eframe::App for ChessAcademyApp {
                             self.clear_active_pointers();
                             if self.mode == AppMode::Academy {
                                 match kind {
-                                    GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
+                                    GameKind::Chess => self.resume_chess_academy(),
                                     GameKind::Checkers => self.load_checkers_lesson(self.chk_lesson_idx),
                                     GameKind::ChineseCheckers => self.load_cc_lesson(self.cc_lesson_idx),
                                     GameKind::Go => self.load_go_lesson(self.go_lesson_idx),
@@ -1360,15 +1395,24 @@ impl ChessAcademyApp {
         // Track Tabs.
         ui.horizontal_wrapped(|ui| {
             for tr in ChessTrack::ALL {
-                if ui.selectable_label(self.chess_track == tr, tr.label(self.lang)).clicked() {
+                let selected = !self.puzzles_open && self.chess_track == tr;
+                if ui.selectable_label(selected, tr.label(self.lang)).clicked() {
                     self.chess_track = tr;
                     if let Some((first_idx, _)) = lessons_in_track(tr).first() {
                         self.load_chess_lesson(*first_idx);
                     }
                 }
             }
+            let label = Self::puzzles_label(self.lang);
+            if ui.selectable_label(self.puzzles_open, label).clicked() && !self.puzzles_open {
+                self.next_puzzle();
+            }
         });
         ui.separator();
+        if self.puzzles_open {
+            self.render_puzzle_panel(ui, palette);
+            return;
+        }
 
         // Lesson selector list for current track.
         let list = lessons_in_track(self.chess_track);
