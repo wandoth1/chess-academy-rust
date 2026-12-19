@@ -8,6 +8,7 @@ use super::theme::ThemeKind;
 use super::ChessAcademyApp;
 use crate::games::checkers::checkers_lessons;
 use crate::games::chess::academy::all_lessons;
+use crate::games::chess::puzzles::Trainer;
 use crate::games::chinese_checkers::cc_lessons;
 use crate::games::go::go_lessons;
 use crate::games::gomoku::gomoku_lessons;
@@ -15,6 +16,7 @@ use crate::games::Difficulty;
 use crate::i18n::Lang;
 
 const KEY_LESSONS: &str = "completed_lessons";
+const KEY_PUZZLES: &str = "puzzles";
 const KEY_LANG: &str = "lang";
 const KEY_THEME: &str = "theme";
 const KEY_DIFFICULTY: &str = "difficulty";
@@ -54,6 +56,9 @@ impl ChessAcademyApp {
                 .filter(|id| saved.split(',').any(|x| x == *id))
                 .collect();
         }
+        if let Some(saved) = s.get_string(KEY_PUZZLES) {
+            app.trainer = Trainer::from_text(&saved);
+        }
         app.lang = variant(&Lang::ALL, s, KEY_LANG).unwrap_or(app.lang);
         app.theme = variant(&ThemeKind::ALL, s, KEY_THEME).unwrap_or(app.theme);
         app.difficulty = variant(&Difficulty::ALL, s, KEY_DIFFICULTY).unwrap_or(app.difficulty);
@@ -67,6 +72,7 @@ impl ChessAcademyApp {
         let mut done: Vec<&str> = self.completed_lessons.iter().copied().collect();
         done.sort_unstable();
         s.set_string(KEY_LESSONS, done.join(","));
+        s.set_string(KEY_PUZZLES, self.trainer.to_text());
         s.set_string(KEY_LANG, format!("{:?}", self.lang));
         s.set_string(KEY_THEME, format!("{:?}", self.theme));
         s.set_string(KEY_DIFFICULTY, format!("{:?}", self.difficulty));
@@ -81,6 +87,7 @@ mod tests {
     use std::collections::{HashMap, HashSet};
 
     use super::*;
+    use crate::games::chess::puzzles::all_puzzles;
 
     #[derive(Default)]
     struct Memory(HashMap<String, String>);
@@ -106,6 +113,7 @@ mod tests {
     fn progress_and_preferences_survive_a_restart() {
         let mut app = ChessAcademyApp::new();
         app.completed_lessons = HashSet::from(["tac_pin", "go_atari"]);
+        app.trainer.record(&all_puzzles()[7], false, 1_000);
         app.lang = Lang::Ja;
         app.theme = ThemeKind::ALL[2];
         app.difficulty = Difficulty::Master;
@@ -119,6 +127,7 @@ mod tests {
         assert_eq!(back.completed_lessons, app.completed_lessons);
         assert_eq!((back.lang, back.difficulty), (Lang::Ja, Difficulty::Master));
         assert_eq!(back.theme, app.theme);
+        assert_eq!(back.trainer, app.trainer);
         assert!(!back.view_3d && !back.show_coach_overlays && !back.show_safe_dots);
     }
 

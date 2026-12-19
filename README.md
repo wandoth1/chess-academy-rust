@@ -20,6 +20,10 @@ An interactive native desktop **Chess & East Asian Board Games Academy** built i
   - **Chinese Checkers** (3 lessons): Single Hop, Triple Chain-Jump Combo, Stepping Bridge
   - **Go 9×9** (4 lessons): Capture from Atari, Capturing a Group, Escaping Atari, Living with Two Eyes
   - **Gomoku 15×15** (3 lessons): Open Three, Block Winning Four, Double-Three Fork
+- **Chess exercises (1,140 Lichess puzzles)** — in the Academy, offline
+  - 10 themes: mate in 1 and 2, undefended pieces, double attacks, pins, skewers, discovered attacks, capturing the defender, deflection, and trapped pieces
+  - Follows your level, and brings back the ones you miss after 10 minutes, then 1, 3 and 7 days
+  - Explains why a wrong move fails without giving the answer away, and gives hints step by step
 - **Live AI Coach**
   - Move quality classification (*Book*, *Best*, *Good*, *Inaccuracy*, *Mistake*, *Blunder*)
   - Names the concrete reason for each mistake: the piece you lose and who takes it, the mate you allow or miss, and forks, pins, skewers and discovered attacks on either side
@@ -51,6 +55,8 @@ src/
 │   │   ├── board.rs           # Full FIDE rules, FEN, SAN, perft
 │   │   ├── ai.rs              # Negamax alpha-beta + PST + quiescence search
 │   │   ├── coach.rs           # Opening recognizer, move grader, hanging pieces
+│   │   ├── puzzles.rs         # Lichess puzzles, player level and spaced repetition
+│   │   ├── puzzles.txt        # The puzzles, picked by tools/pick_puzzles.py
 │   │   ├── tactics.rs         # Finds the fork, pin, skewer... behind a move
 │   │   ├── reasons.rs         # Puts the coach's reasons into words (EN / ES / JA / ZH)
 │   │   └── academy.rs         # 22 interactive Chess lessons (4 tracks)
@@ -62,7 +68,8 @@ src/
 └── ui/
     ├── mod.rs                 # Main eframe app, top bar, coaching/academy panels
     ├── job.rs                 # Runs slow AI work on a background thread
-    ├── persistence.rs         # Saves lesson progress and preferences
+    ├── persistence.rs         # Saves lesson and exercise progress, and preferences
+    ├── puzzles.rs             # Exercises tab of the Academy
     ├── theme.rs               # Walnut, Midnight, Sakura Zen palettes
     ├── sprites_3d.rs          # Raymarches the 3D pieces and stones into sprites
     ├── chess_renderer.rs      # Chess board in 3D or 2D, eval bar, guide arrows
@@ -74,7 +81,7 @@ src/
 Requires **Rust** (stable toolchain, edition 2021).
 
 ```bash
-# Run the full test suite (includes chess perft(1..3) and all 36 academy lessons)
+# Run the full test suite (includes chess perft(1..3) and all 36 academy lessons and 1,140 exercises)
 cargo test
 
 # Run in release mode
@@ -86,4 +93,4 @@ cargo build --release
 
 ## License
 
-This project is licensed under the [MIT License](LICENSE).
+This project is licensed under the [MIT License](LICENSE). The puzzles come from the [Lichess puzzle database](https://database.lichess.org/#puzzles), released under CC0.
