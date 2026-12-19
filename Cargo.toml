@@ -1,0 +1,14 @@
+[package]
+name = "chess-academy-rust"
+version = "0.1.0"
+edition = "2021"
+description = "Interactive Chess & East Asian Board Games Academy in Rust with AI Coach and multi-language UI"
+license = "MIT"
+default-run = "chess-academy"
+
+[[bin]]
+name = "chess-academy"
+path = "src/main.rs"
+
+[dependencies]
+eframe = "0.30"

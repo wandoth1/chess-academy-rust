@@ -1,0 +1,79 @@
+# Chess Academy Rust
+
+An interactive native desktop **Chess & East Asian Board Games Academy** built in pure **Rust** (`eframe` / `egui`). Designed specifically to **teach**, not just play: learn piece movements, classic openings, endgame checkmates, and tactical patterns with a live AI Coach, plus Checkers, Chinese Checkers, Go (Igo / Weiqi 9×9), and Gomoku (15×15).
+
+## Highlights
+
+- **5 Board Games in One Native App**
+  - **Chess** (full FIDE rules: castling, en passant, promotion, stalemate, threefold repetition, 50-move rule, insufficient material, SAN notation)
+  - **Checkers (8×8)** (mandatory captures, multi-jump chains, king promotion)
+  - **Chinese Checkers** (authentic 121-hole 6-pointed star, BFS multi-hop chain jumps)
+  - **Go 9×9 (Igo / Weiqi)** (liberties, group captures, suicide prevention, Ko rule, Chinese area scoring with 5.5 komi, Atari alerts)
+  - **Gomoku 15×15** (5-in-a-row detection, threat scanner for Open-3 / Open-4 / Double-3 forks)
+- **Interactive Academy Mode (36 Guided Lessons)**
+  - **Chess — 22 lessons across 4 tracks:**
+    - *Movements* (6): Pawn & En Passant, Knight L-Jump, Bishop Diagonals, Rook Open File, Queen Coordination, Castling
+    - *Openings* (6): Italian Game, Ruy Lopez, Sicilian Defense, Queen's Gambit, London System, French Defense
+    - *Endgames* (5): Back-Rank Mate, Two-Rook Ladder Mate, King & Queen Mating Net, Pawn Promotion, King Opposition
+    - *Tactics* (5): Royal Knight Fork, Absolute Pin, Skewer, Scholar's Mate in 1, Discovered Attack
+  - **Checkers** (4 lessons): Diagonal Movement, Mandatory Capture, Double-Jump Combo, Crowning a King
+  - **Chinese Checkers** (3 lessons): Single Hop, Triple Chain-Jump Combo, Stepping Bridge
+  - **Go 9×9** (4 lessons): Capture from Atari, Capturing a Group, Escaping Atari, Living with Two Eyes
+  - **Gomoku 15×15** (3 lessons): Open Three, Block Winning Four, Double-Three Fork
+- **Live AI Coach**
+  - Move quality classification (*Book*, *Best*, *Good*, *Inaccuracy*, *Mistake*, *Blunder*)
+  - Plain-language explanations of opening principles, king safety, piece development, and tactical cues
+  - Opening book recognizer (12 classic openings with strategic ideas)
+  - Hanging-piece warning rings, safe-vs-attacked legal move dots, vertical evaluation bar, and vector hint arrows
+  - Non-blocking background AI search (4 difficulty levels: *Novice*, *Club*, *Tactical*, *Master*)
+- **Multi-Language UI (4 Languages, Live Switching)**
+  - English (`EN`), Spanish (`ES`), Japanese (`JA`), and Chinese (`ZH`)
+  - Automatic system CJK fallback font loading for crisp Japanese and Chinese rendering
+- **3 Curated Themes & Custom Vector Rendering**
+  - *Walnut*, *Midnight*, and *Sakura Zen* themes
+  - Custom vector Staunton chess pieces (zero Unicode font glyph dependencies)
+
+## Architecture
+
+```text
+src/
+├── main.rs                    # Window setup, CJK font loader, procedural icon
+├── i18n.rs                    # Multi-language localization (EN / ES / JA / ZH)
+├── util.rs                    # Lightweight RNG utilities
+├── tests.rs                   # Unit tests (perft, rules, AI, all Academy lessons)
+├── games/
+│   ├── mod.rs                 # Shared GameKind, AppMode, Difficulty enums
+│   ├── chess/
+│   │   ├── board.rs           # Full FIDE rules, FEN, SAN, perft
+│   │   ├── ai.rs              # Negamax alpha-beta + PST + quiescence search
+│   │   ├── coach.rs           # Opening recognizer, move grader, hanging pieces
+│   │   └── academy.rs         # 22 interactive Chess lessons (4 tracks)
+│   ├── checkers/mod.rs        # 8×8 Checkers engine, AI & 4 lessons
+│   ├── chinese_checkers/mod.rs# 121-hole star engine, BFS chain jumps & 3 lessons
+│   ├── go/mod.rs              # 9×9 Go engine, Atari/Ko/scoring & 4 lessons
+│   └── gomoku/mod.rs          # 15×15 Gomoku engine, threat AI & 3 lessons
+└── ui/
+    ├── mod.rs                 # Main eframe app, top bar, coaching/academy panels
+    ├── theme.rs               # Walnut, Midnight, Sakura Zen palettes
+    ├── chess_renderer.rs      # Vector Staunton pieces, eval bar, guide arrows
+    └── board_renderers.rs     # Checkers, Chinese Checkers, Go, Gomoku renderers
+```
+
+## Build, Run & Test
+
+Requires **Rust** (stable toolchain, edition 2021).
+
+```bash
+# Run the full test suite (includes chess perft(1..3) and all 36 academy lessons)
+cargo test
+
+# Run in release mode
+cargo run --release
+
+# Build standalone release binary
+cargo build --release
+```
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).

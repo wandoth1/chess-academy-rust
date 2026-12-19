@@ -1,0 +1,275 @@
+use crate::games::checkers::{checkers_lessons, CheckersBoard, CheckersColor, CheckersPiece};
+use crate::games::chess::academy::all_lessons;
+use crate::games::chess::ai;
+use crate::games::chess::board::{sq_index, Color, GameStatus, Position, STARTING_FEN};
+use crate::games::chess::coach;
+use crate::games::chinese_checkers::{all_holes, cc_lessons, CcBoard, CcPlayer};
+use crate::games::go::{go_lessons, GoBoard, Stone};
+use crate::games::gomoku::{gomoku_lessons, GomokuBoard, GomokuStatus, GomokuStone};
+use crate::games::Difficulty;
+use crate::i18n::{Lang, UiText};
+
+#[test]
+fn chess_perft_starting_position() {
+    let pos = Position::starting();
+    assert_eq!(pos.perft(1), 20, "perft(1) must be 20");
+    assert_eq!(pos.perft(2), 400, "perft(2) must be 400");
+    assert_eq!(pos.perft(3), 8902, "perft(3) must be 8902");
+}
+
+#[test]
+fn chess_fen_round_trip() {
+    let start = Position::starting();
+    assert_eq!(start.to_fen(), STARTING_FEN);
+
+    let complex_fen = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+    let parsed = Position::from_fen(complex_fen).expect("valid FEN");
+    assert_eq!(parsed.to_fen(), complex_fen);
+}
+
+#[test]
+fn chess_castling_rules_and_rook_capture_invalidation() {
+    // Valid both-sides castling.
+    let pos = Position::from_fen("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1").unwrap();
+    assert!(pos.find_legal_move_uci("e1g1").is_some());
+    assert!(pos.find_legal_move_uci("e1c1").is_some());
+
+    // Cannot castle through attacked f1 square.
+    let attacked = Position::from_fen("4k3/8/8/8/8/8/5r2/R3K2R w KQ - 0 1").unwrap();
+    assert!(attacked.find_legal_move_uci("e1g1").is_none());
+
+    // Capturing the h8 rook removes Black's kingside castling right.
+    let cap_rook = Position::from_fen("4k2r/8/8/8/8/8/8/4K2R w Kk - 0 1").unwrap();
+    let mv = cap_rook.find_legal_move_uci("h1h8").expect("rook capture legal");
+    let after = cap_rook.make_move_unchecked(mv);
+    assert_eq!(after.castling, 0);
+}
+
+#[test]
+fn chess_en_passant_and_discovered_check_prevention() {
+    // En passant normally legal.
+    let ep = Position::from_fen("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1").unwrap();
+    let mv = ep.find_legal_move_uci("e5d6").expect("en passant legal");
+    let after = ep.make_move_unchecked(mv);
+    assert!(after.piece_at(sq_index(3, 4)).is_none(), "d5 pawn must be removed");
+
+    // En passant illegal if it exposes own king horizontally to an enemy rook.
+    let pinned_ep = Position::from_fen("4k3/8/8/K2pP2r/8/8/8/8 w - d6 0 1").unwrap();
+    assert!(pinned_ep.find_legal_move_uci("e5d6").is_none(), "horizontal discovered check must block EP");
+}
+
+#[test]
+fn chess_checkmate_and_stalemate() {
+    let mate = Position::from_fen("7k/6Q1/6K1/8/8/8/8/8 b - - 0 1").unwrap();
+    assert_eq!(mate.game_status(), GameStatus::Checkmate(Color::White));
+
+    let stalemate = Position::from_fen("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1").unwrap();
+    assert_eq!(stalemate.game_status(), GameStatus::Stalemate);
+}
+
+#[test]
+fn chess_ai_finds_mate_in_one() {
+    let pos = Position::from_fen("6k1/5ppp/8/8/8/8/5PPP/R5K1 w - - 0 1").unwrap();
+    let res = ai::analyze_position(&pos, 2, 200);
+    let mv = res.best_move.expect("best move exists");
+    let after = pos.make_move_unchecked(mv);
+    assert_eq!(after.game_status(), GameStatus::Checkmate(Color::White));
+}
+
+#[test]
+fn chess_coach_opening_and_hanging_detection() {
+    let uci = vec![
+        "e2e4".to_string(),
+        "e7e5".to_string(),
+        "g1f3".to_string(),
+        "b8c6".to_string(),
+        "f1c4".to_string(),
+    ];
+    let op = coach::recognize_opening(&uci).expect("Italian Game recognized");
+    assert_eq!(op.name.get(Lang::En), "Italian Game");
+
+    let pos = Position::from_fen("4k3/8/8/3r4/8/8/8/3Q2K1 w - - 0 1").unwrap();
+    let hanging = coach::find_hanging_squares(&pos, Color::White);
+    assert!(hanging.contains(&sq_index(3, 0)));
+}
+
+#[test]
+fn all_chess_academy_lessons_are_valid_and_solvable() {
+    for lesson in all_lessons() {
+        let mut pos = Position::from_fen(lesson.fen)
+            .unwrap_or_else(|e| panic!("Lesson '{}' has invalid FEN: {e}", lesson.id));
+        assert_eq!(
+            pos.side_to_move, lesson.player_color,
+            "Lesson '{}' side_to_move mismatch",
+            lesson.id
+        );
+        for (si, step) in lesson.steps.iter().enumerate() {
+            let mv = pos.find_legal_move_uci(step.expected_uci).unwrap_or_else(|| {
+                panic!(
+                    "Lesson '{}' step {si}: expected move '{}' is ILLEGAL in FEN '{}'",
+                    lesson.id,
+                    step.expected_uci,
+                    pos.to_fen()
+                )
+            });
+            pos = pos.make_move_unchecked(mv);
+            if let Some(reply_uci) = step.auto_reply_uci {
+                let reply = pos.find_legal_move_uci(reply_uci).unwrap_or_else(|| {
+                    panic!(
+                        "Lesson '{}' step {si}: auto_reply '{}' is ILLEGAL in FEN '{}'",
+                        lesson.id,
+                        reply_uci,
+                        pos.to_fen()
+                    )
+                });
+                pos = pos.make_move_unchecked(reply);
+            }
+        }
+    }
+}
+
+#[test]
+fn checkers_rules_and_lessons() {
+    let start = CheckersBoard::new();
+    assert_eq!(start.piece_count(CheckersColor::Red), 12);
+    assert_eq!(start.piece_count(CheckersColor::Cream), 12);
+    assert!(start.choose_ai_move(Difficulty::Club).is_some());
+
+    // Mandatory capture enforcement.
+    let mut b = CheckersBoard::empty(CheckersColor::Red);
+    b.cells[5][2] = Some(CheckersPiece {
+        color: CheckersColor::Red,
+        is_king: false,
+    });
+    b.cells[4][3] = Some(CheckersPiece {
+        color: CheckersColor::Cream,
+        is_king: false,
+    });
+    let moves = b.legal_moves();
+    assert!(!moves.is_empty());
+    assert!(moves.iter().all(|m| m.is_capture()), "all moves must be captures when capture exists");
+
+    // Verify all Checkers Academy lessons.
+    for lesson in checkers_lessons() {
+        let board = (lesson.board_setup)();
+        let found = board
+            .legal_moves()
+            .into_iter()
+            .any(|m| m.from() == lesson.expected_from && m.to() == lesson.expected_to);
+        assert!(found, "Checkers lesson '{}' move must be legal", lesson.id);
+    }
+}
+
+#[test]
+fn chinese_checkers_geometry_and_lessons() {
+    let holes = all_holes();
+    assert_eq!(holes.len(), 121, "Chinese Checkers star must have exactly 121 holes");
+
+    let start = CcBoard::new();
+    assert_eq!(
+        start.marbles.values().filter(|&&p| p == CcPlayer::South).count(),
+        10
+    );
+    assert_eq!(
+        start.marbles.values().filter(|&&p| p == CcPlayer::North).count(),
+        10
+    );
+    assert!(start.choose_ai_move(Difficulty::Club).is_some());
+
+    for lesson in cc_lessons() {
+        let board = (lesson.setup)();
+        let found = board
+            .legal_moves_from(lesson.expected_from)
+            .into_iter()
+            .any(|m| m.to() == lesson.expected_to);
+        assert!(found, "Chinese Checkers lesson '{}' move must be legal", lesson.id);
+    }
+}
+
+#[test]
+fn go_rules_ko_capture_and_lessons() {
+    // Single stone capture.
+    let mut b = GoBoard::new();
+    b.cells[4][4] = Some(Stone::White);
+    b.cells[3][4] = Some(Stone::Black);
+    b.cells[5][4] = Some(Stone::Black);
+    b.cells[4][3] = Some(Stone::Black);
+    let after = b.play(4, 5).expect("capture legal");
+    assert!(after.cells[4][4].is_none(), "captured stone must be removed");
+    assert_eq!(after.black_captures, 1);
+
+    // Suicide rejected.
+    let mut s = GoBoard::new();
+    s.turn = Stone::White;
+    s.cells[0][1] = Some(Stone::Black);
+    s.cells[1][0] = Some(Stone::Black);
+    assert!(s.play(0, 0).is_err(), "suicide must be rejected");
+
+    // Simple Ko enforcement: Black plays (2,3) capturing White at (2,2); immediate recapture at (2,2) must be rejected.
+    let mut kf = GoBoard::new();
+    kf.cells[1][2] = Some(Stone::Black);
+    kf.cells[2][1] = Some(Stone::Black);
+    kf.cells[3][2] = Some(Stone::Black);
+    kf.cells[1][3] = Some(Stone::White);
+    kf.cells[2][4] = Some(Stone::White);
+    kf.cells[3][3] = Some(Stone::White);
+    kf.cells[2][2] = Some(Stone::White);
+    let after_ko = kf.play(2, 3).expect("ko capture legal");
+    assert_eq!(after_ko.ko_point, Some((2, 2)));
+    assert!(after_ko.play(2, 2).is_err(), "immediate Ko recapture must be rejected");
+
+    // Verify all Go Academy lessons.
+    for lesson in go_lessons() {
+        let board = (lesson.setup)();
+        assert!(
+            board.play(lesson.expected.0, lesson.expected.1).is_ok(),
+            "Go lesson '{}' move must be legal",
+            lesson.id
+        );
+    }
+}
+
+#[test]
+fn gomoku_win_detection_and_lessons() {
+    let mut b = GomokuBoard::new();
+    for c in 3..8 {
+        b.cells[7][c] = Some(GomokuStone::Black);
+    }
+    assert!(matches!(
+        b.status(),
+        GomokuStatus::Won {
+            winner: GomokuStone::Black,
+            ..
+        }
+    ));
+
+    // AI blocks immediate win.
+    let mut threat = GomokuBoard::new();
+    threat.turn = GomokuStone::White;
+    threat.cells[7][5] = Some(GomokuStone::Black);
+    threat.cells[7][6] = Some(GomokuStone::Black);
+    threat.cells[7][7] = Some(GomokuStone::Black);
+    threat.cells[7][8] = Some(GomokuStone::Black);
+    threat.cells[7][4] = Some(GomokuStone::White);
+    let ai_mv = threat.choose_ai_move(Difficulty::Master).expect("AI move");
+    assert_eq!(ai_mv, (7, 9), "AI must block Black's winning four");
+
+    for lesson in gomoku_lessons() {
+        let board = (lesson.setup)();
+        assert!(
+            board.play(lesson.expected.0, lesson.expected.1).is_ok(),
+            "Gomoku lesson '{}' move must be legal",
+            lesson.id
+        );
+    }
+}
+
+#[test]
+fn i18n_all_languages_non_empty() {
+    for lang in Lang::ALL {
+        assert!(!UiText::APP_TITLE.get(lang).is_empty());
+        assert!(!UiText::MODE_ACADEMY.get(lang).is_empty());
+        assert!(!UiText::WELCOME_CHESS.get(lang).is_empty());
+        assert!(!UiText::GO_ATARI_ALERT.get(lang).is_empty());
+    }
+}

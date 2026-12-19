@@ -1,0 +1,1437 @@
+pub mod board_renderers;
+pub mod chess_renderer;
+pub mod theme;
+
+use std::collections::HashSet;
+use std::sync::mpsc::{channel, Receiver};
+use std::thread;
+
+use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
+
+use crate::games::checkers::{checkers_lessons, CheckersBoard, CheckersColor, CheckersMove, CheckersStatus};
+use crate::games::chess::academy::{all_lessons, lessons_in_track, ChessTrack};
+use crate::games::chess::ai;
+use crate::games::chess::board::{ChessMove, Color, GameStatus, Piece, PieceKind, Position};
+use crate::games::chess::coach::{self, CoachFeedback};
+use crate::games::chinese_checkers::{cc_lessons, CcBoard, CcMove, CcPlayer, CcStatus, Hex};
+use crate::games::go::{go_lessons, GoBoard, Stone};
+use crate::games::gomoku::{gomoku_lessons, GomokuBoard, GomokuStatus, GomokuStone};
+use crate::games::{AppMode, Difficulty, GameKind};
+use crate::i18n::{Lang, UiText};
+use crate::ui::chess_renderer::{render_chess_board, ArrowKind, ChessRenderOptions};
+use crate::ui::theme::ThemeKind;
+
+pub struct ChessAcademyApp {
+    lang: Lang,
+    theme: ThemeKind,
+    game: GameKind,
+    mode: AppMode,
+    difficulty: Difficulty,
+    show_coach_overlays: bool,
+    show_safe_dots: bool,
+
+    // --- Chess state ---
+    chess_pos: Position,
+    chess_undo: Vec<(Position, Vec<String>, Vec<String>, Option<(u8, u8)>)>,
+    chess_san_history: Vec<String>,
+    chess_uci_history: Vec<String>,
+    chess_selected: Option<u8>,
+    chess_last_move: Option<(u8, u8)>,
+    chess_flipped: bool,
+    chess_eval_white_cp: i32,
+    chess_coach_feedback: Option<CoachFeedback>,
+    chess_hint_arrow: Option<(u8, u8)>,
+    chess_promo_pending: Option<(u8, u8)>,
+    chess_ai_rx: Option<Receiver<Option<ChessMove>>>,
+    chess_track: ChessTrack,
+    chess_lesson_idx: usize,
+    chess_lesson_step: usize,
+    chess_lesson_hint_level: u8,
+    chess_lesson_done: bool,
+    chess_lesson_msg: Option<(bool, String)>,
+
+    // --- Checkers state ---
+    chk_board: CheckersBoard,
+    chk_selected: Option<(usize, usize)>,
+    chk_hint: Option<CheckersMove>,
+    chk_lesson_idx: usize,
+    chk_lesson_done: bool,
+    chk_msg: Option<(bool, String)>,
+
+    // --- Chinese Checkers state ---
+    cc_board: CcBoard,
+    cc_selected: Option<Hex>,
+    cc_hint: Option<CcMove>,
+    cc_lesson_idx: usize,
+    cc_lesson_done: bool,
+    cc_msg: Option<(bool, String)>,
+
+    // --- Go 9x9 state ---
+    go_board: GoBoard,
+    go_hint: Option<(usize, usize)>,
+    go_lesson_idx: usize,
+    go_lesson_done: bool,
+    go_msg: Option<(bool, String)>,
+
+    // --- Gomoku 15x15 state ---
+    gm_board: GomokuBoard,
+    gm_hint: Option<(usize, usize)>,
+    gm_lesson_idx: usize,
+    gm_lesson_done: bool,
+    gm_msg: Option<(bool, String)>,
+
+    // Completed lesson IDs across all games.
+    completed_lessons: HashSet<&'static str>,
+}
+
+impl Default for ChessAcademyApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChessAcademyApp {
+    pub fn new() -> Self {
+        Self {
+            lang: Lang::Es,
+            theme: ThemeKind::Walnut,
+            game: GameKind::Chess,
+            mode: AppMode::PlayVsAi,
+            difficulty: Difficulty::Club,
+            show_coach_overlays: true,
+            show_safe_dots: true,
+
+            chess_pos: Position::starting(),
+            chess_undo: Vec::new(),
+            chess_san_history: Vec::new(),
+            chess_uci_history: Vec::new(),
+            chess_selected: None,
+            chess_last_move: None,
+            chess_flipped: false,
+            chess_eval_white_cp: 0,
+            chess_coach_feedback: None,
+            chess_hint_arrow: None,
+            chess_promo_pending: None,
+            chess_ai_rx: None,
+            chess_track: ChessTrack::Movements,
+            chess_lesson_idx: 0,
+            chess_lesson_step: 0,
+            chess_lesson_hint_level: 0,
+            chess_lesson_done: false,
+            chess_lesson_msg: None,
+
+            chk_board: CheckersBoard::new(),
+            chk_selected: None,
+            chk_hint: None,
+            chk_lesson_idx: 0,
+            chk_lesson_done: false,
+            chk_msg: None,
+
+            cc_board: CcBoard::new(),
+            cc_selected: None,
+            cc_hint: None,
+            cc_lesson_idx: 0,
+            cc_lesson_done: false,
+            cc_msg: None,
+
+            go_board: GoBoard::new(),
+            go_hint: None,
+            go_lesson_idx: 0,
+            go_lesson_done: false,
+            go_msg: None,
+
+            gm_board: GomokuBoard::new(),
+            gm_hint: None,
+            gm_lesson_idx: 0,
+            gm_lesson_done: false,
+            gm_msg: None,
+
+            completed_lessons: HashSet::new(),
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Chess actions
+    // -------------------------------------------------------------------------
+    fn new_chess_game(&mut self) {
+        self.chess_pos = Position::starting();
+        self.chess_undo.clear();
+        self.chess_san_history.clear();
+        self.chess_uci_history.clear();
+        self.chess_selected = None;
+        self.chess_last_move = None;
+        self.chess_eval_white_cp = 0;
+        self.chess_coach_feedback = None;
+        self.chess_hint_arrow = None;
+        self.chess_promo_pending = None;
+        self.chess_ai_rx = None;
+    }
+
+    fn load_chess_lesson(&mut self, idx: usize) {
+        let lessons = all_lessons();
+        let clamped = idx.min(lessons.len() - 1);
+        let lesson = &lessons[clamped];
+        self.chess_lesson_idx = clamped;
+        self.chess_track = lesson.track;
+        self.chess_lesson_step = 0;
+        self.chess_lesson_hint_level = 0;
+        self.chess_lesson_done = false;
+        self.chess_lesson_msg = None;
+        self.chess_selected = None;
+        self.chess_last_move = None;
+        self.chess_hint_arrow = None;
+        self.chess_promo_pending = None;
+        self.chess_ai_rx = None;
+        self.chess_pos = Position::from_fen(lesson.fen).unwrap_or_else(|_| Position::starting());
+        self.chess_flipped = lesson.player_color == Color::Black;
+        self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
+    }
+
+    fn apply_chess_player_move(&mut self, mv: ChessMove) {
+        if self.mode == AppMode::Academy {
+            self.handle_chess_academy_move(mv);
+            return;
+        }
+
+        let pos_before = self.chess_pos.clone();
+        let san = pos_before.move_to_san(mv);
+        let uci = mv.to_uci();
+
+        self.chess_undo.push((
+            pos_before.clone(),
+            self.chess_san_history.clone(),
+            self.chess_uci_history.clone(),
+            self.chess_last_move,
+        ));
+
+        self.chess_san_history.push(san);
+        self.chess_uci_history.push(uci);
+        self.chess_pos = pos_before.make_move_unchecked(mv);
+        self.chess_last_move = Some((mv.from, mv.to));
+        self.chess_selected = None;
+        self.chess_hint_arrow = None;
+        self.chess_promo_pending = None;
+
+        // Live Coach feedback on the player's move.
+        self.chess_coach_feedback = Some(coach::evaluate_player_move(
+            &pos_before,
+            mv,
+            &self.chess_uci_history,
+            self.lang,
+        ));
+        self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
+
+        // Spawn AI move on background thread if game continues.
+        if self.chess_pos.game_status() == GameStatus::Ongoing {
+            let ai_pos = self.chess_pos.clone();
+            let diff = self.difficulty;
+            let (tx, rx) = channel();
+            self.chess_ai_rx = Some(rx);
+            thread::spawn(move || {
+                let best = ai::choose_move(&ai_pos, diff);
+                let _ = tx.send(best);
+            });
+        }
+    }
+
+    fn handle_chess_academy_move(&mut self, mv: ChessMove) {
+        let lesson = &all_lessons()[self.chess_lesson_idx];
+        if self.chess_lesson_done || self.chess_lesson_step >= lesson.steps.len() {
+            return;
+        }
+        let step = &lesson.steps[self.chess_lesson_step];
+        if mv.matches_uci(step.expected_uci) {
+            self.chess_pos = self.chess_pos.make_move_unchecked(mv);
+            self.chess_last_move = Some((mv.from, mv.to));
+            self.chess_selected = None;
+            self.chess_hint_arrow = None;
+            self.chess_promo_pending = None;
+            self.chess_lesson_hint_level = 0;
+
+            let exp = step.explanation.get(self.lang).to_string();
+            if let Some(reply_uci) = step.auto_reply_uci {
+                if let Some(reply_mv) = self.chess_pos.find_legal_move_uci(reply_uci) {
+                    self.chess_pos = self.chess_pos.make_move_unchecked(reply_mv);
+                    self.chess_last_move = Some((reply_mv.from, reply_mv.to));
+                }
+            }
+
+            self.chess_lesson_step += 1;
+            if self.chess_lesson_step >= lesson.steps.len() {
+                self.chess_lesson_done = true;
+                self.completed_lessons.insert(lesson.id);
+            }
+            self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
+            self.chess_lesson_msg = Some((true, exp));
+        } else {
+            self.chess_selected = None;
+            self.chess_promo_pending = None;
+            self.chess_lesson_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
+        }
+    }
+
+    fn poll_chess_ai(&mut self, ctx: &egui::Context) {
+        if let Some(ref rx) = self.chess_ai_rx {
+            ctx.request_repaint();
+            if let Ok(maybe_mv) = rx.try_recv() {
+                self.chess_ai_rx = None;
+                if let Some(mv) = maybe_mv {
+                    let san = self.chess_pos.move_to_san(mv);
+                    let uci = mv.to_uci();
+                    self.chess_san_history.push(san);
+                    self.chess_uci_history.push(uci);
+                    self.chess_pos = self.chess_pos.make_move_unchecked(mv);
+                    self.chess_last_move = Some((mv.from, mv.to));
+                    self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
+                }
+            }
+        }
+    }
+
+    fn handle_chess_click(&mut self, sq: u8) {
+        if self.chess_ai_rx.is_some() || self.chess_promo_pending.is_some() {
+            return;
+        }
+        if self.mode == AppMode::PlayVsAi && self.chess_pos.game_status() != GameStatus::Ongoing {
+            return;
+        }
+        if self.mode == AppMode::Academy && self.chess_lesson_done {
+            return;
+        }
+
+        if let Some(from) = self.chess_selected {
+            let matching: Vec<ChessMove> = self
+                .chess_pos
+                .generate_legal_moves()
+                .into_iter()
+                .filter(|m| m.from == from && m.to == sq)
+                .collect();
+
+            if !matching.is_empty() {
+                if matching.len() > 1 && matching[0].promotion.is_some() {
+                    self.chess_promo_pending = Some((from, sq));
+                    return;
+                }
+                self.apply_chess_player_move(matching[0]);
+                return;
+            }
+        }
+
+        // Select a piece of the side to move.
+        if let Some(p) = self.chess_pos.piece_at(sq) {
+            if p.color == self.chess_pos.side_to_move {
+                self.chess_selected = Some(sq);
+                return;
+            }
+        }
+        self.chess_selected = None;
+    }
+
+    // -------------------------------------------------------------------------
+    // Other games actions
+    // -------------------------------------------------------------------------
+    fn load_checkers_lesson(&mut self, idx: usize) {
+        let lessons = checkers_lessons();
+        let clamped = idx.min(lessons.len() - 1);
+        self.chk_lesson_idx = clamped;
+        self.chk_board = (lessons[clamped].board_setup)();
+        self.chk_selected = None;
+        self.chk_hint = None;
+        self.chk_lesson_done = false;
+        self.chk_msg = None;
+    }
+
+    fn handle_checkers_click(&mut self, sq: (usize, usize)) {
+        if self.mode == AppMode::PlayVsAi && self.chk_board.status() != CheckersStatus::Ongoing {
+            return;
+        }
+        if self.mode == AppMode::Academy && self.chk_lesson_done {
+            return;
+        }
+
+        let legal = self.chk_board.legal_moves();
+        if let Some(from) = self.chk_selected {
+            if let Some(mv) = legal.iter().find(|m| m.from() == from && m.to() == sq) {
+                if self.mode == AppMode::Academy {
+                    let lesson = &checkers_lessons()[self.chk_lesson_idx];
+                    if mv.from() == lesson.expected_from && mv.to() == lesson.expected_to {
+                        self.chk_board = self.chk_board.apply_move(mv);
+                        self.chk_lesson_done = true;
+                        self.completed_lessons.insert(lesson.id);
+                        self.chk_msg = Some((true, UiText::LESSON_COMPLETE.get(self.lang).to_string()));
+                    } else {
+                        self.chk_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
+                    }
+                    self.chk_selected = None;
+                    self.chk_hint = None;
+                    return;
+                }
+
+                self.chk_board = self.chk_board.apply_move(mv);
+                self.chk_selected = None;
+                self.chk_hint = None;
+                if self.chk_board.status() == CheckersStatus::Ongoing && self.chk_board.turn == CheckersColor::Cream {
+                    if let Some(ai_mv) = self.chk_board.choose_ai_move(self.difficulty) {
+                        self.chk_board = self.chk_board.apply_move(&ai_mv);
+                    }
+                }
+                return;
+            }
+        }
+
+        if let Some(p) = self.chk_board.cells[sq.0][sq.1] {
+            if p.color == self.chk_board.turn && legal.iter().any(|m| m.from() == sq) {
+                self.chk_selected = Some(sq);
+                return;
+            }
+        }
+        self.chk_selected = None;
+    }
+
+    fn load_cc_lesson(&mut self, idx: usize) {
+        let lessons = cc_lessons();
+        let clamped = idx.min(lessons.len() - 1);
+        self.cc_lesson_idx = clamped;
+        self.cc_board = (lessons[clamped].setup)();
+        self.cc_selected = None;
+        self.cc_hint = None;
+        self.cc_lesson_done = false;
+        self.cc_msg = None;
+    }
+
+    fn handle_cc_click(&mut self, h: Hex) {
+        if self.mode == AppMode::PlayVsAi && self.cc_board.status() != CcStatus::Ongoing {
+            return;
+        }
+        if self.mode == AppMode::Academy && self.cc_lesson_done {
+            return;
+        }
+
+        if let Some(from) = self.cc_selected {
+            let moves = self.cc_board.legal_moves_from(from);
+            if let Some(mv) = moves.iter().find(|m| m.to() == h) {
+                if self.mode == AppMode::Academy {
+                    let lesson = &cc_lessons()[self.cc_lesson_idx];
+                    if mv.from() == lesson.expected_from && mv.to() == lesson.expected_to {
+                        self.cc_board = self.cc_board.apply_move(mv);
+                        self.cc_lesson_done = true;
+                        self.completed_lessons.insert(lesson.id);
+                        self.cc_msg = Some((true, UiText::LESSON_COMPLETE.get(self.lang).to_string()));
+                    } else {
+                        self.cc_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
+                    }
+                    self.cc_selected = None;
+                    self.cc_hint = None;
+                    return;
+                }
+
+                self.cc_board = self.cc_board.apply_move(mv);
+                self.cc_selected = None;
+                self.cc_hint = None;
+                if self.cc_board.status() == CcStatus::Ongoing && self.cc_board.turn == CcPlayer::North {
+                    if let Some(ai_mv) = self.cc_board.choose_ai_move(self.difficulty) {
+                        self.cc_board = self.cc_board.apply_move(&ai_mv);
+                    }
+                }
+                return;
+            }
+        }
+
+        if self.cc_board.marbles.get(&h) == Some(&self.cc_board.turn) {
+            self.cc_selected = Some(h);
+        } else {
+            self.cc_selected = None;
+        }
+    }
+
+    fn load_go_lesson(&mut self, idx: usize) {
+        let lessons = go_lessons();
+        let clamped = idx.min(lessons.len() - 1);
+        self.go_lesson_idx = clamped;
+        self.go_board = (lessons[clamped].setup)();
+        self.go_hint = None;
+        self.go_lesson_done = false;
+        self.go_msg = None;
+    }
+
+    fn handle_go_click(&mut self, rc: (usize, usize)) {
+        if self.mode == AppMode::PlayVsAi && self.go_board.is_over() {
+            return;
+        }
+        if self.mode == AppMode::Academy && self.go_lesson_done {
+            return;
+        }
+
+        if self.mode == AppMode::Academy {
+            let lesson = &go_lessons()[self.go_lesson_idx];
+            if rc == lesson.expected {
+                if let Ok(next) = self.go_board.play(rc.0, rc.1) {
+                    self.go_board = next;
+                }
+                self.go_lesson_done = true;
+                self.completed_lessons.insert(lesson.id);
+                self.go_hint = None;
+                self.go_msg = Some((true, UiText::LESSON_COMPLETE.get(self.lang).to_string()));
+            } else {
+                self.go_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
+            }
+            return;
+        }
+
+        match self.go_board.play(rc.0, rc.1) {
+            Ok(next) => {
+                self.go_board = next;
+                self.go_hint = None;
+                self.go_msg = None;
+                if !self.go_board.is_over() && self.go_board.turn == Stone::White {
+                    if let Some((ar, ac)) = self.go_board.choose_ai_move(self.difficulty) {
+                        if let Ok(after_ai) = self.go_board.play(ar, ac) {
+                            self.go_board = after_ai;
+                        }
+                    } else {
+                        self.go_board = self.go_board.pass();
+                    }
+                }
+            }
+            Err(err) => {
+                self.go_msg = Some((false, err.to_string()));
+            }
+        }
+    }
+
+    fn load_gomoku_lesson(&mut self, idx: usize) {
+        let lessons = gomoku_lessons();
+        let clamped = idx.min(lessons.len() - 1);
+        self.gm_lesson_idx = clamped;
+        self.gm_board = (lessons[clamped].setup)();
+        self.gm_hint = None;
+        self.gm_lesson_done = false;
+        self.gm_msg = None;
+    }
+
+    fn handle_gomoku_click(&mut self, rc: (usize, usize)) {
+        if self.mode == AppMode::PlayVsAi && !matches!(self.gm_board.status(), GomokuStatus::Ongoing) {
+            return;
+        }
+        if self.mode == AppMode::Academy && self.gm_lesson_done {
+            return;
+        }
+
+        if self.mode == AppMode::Academy {
+            let lesson = &gomoku_lessons()[self.gm_lesson_idx];
+            if rc == lesson.expected {
+                if let Ok(next) = self.gm_board.play(rc.0, rc.1) {
+                    self.gm_board = next;
+                }
+                self.gm_lesson_done = true;
+                self.completed_lessons.insert(lesson.id);
+                self.gm_hint = None;
+                self.gm_msg = Some((true, UiText::LESSON_COMPLETE.get(self.lang).to_string()));
+            } else {
+                self.gm_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
+            }
+            return;
+        }
+
+        if let Ok(next) = self.gm_board.play(rc.0, rc.1) {
+            self.gm_board = next;
+            self.gm_hint = None;
+            if matches!(self.gm_board.status(), GomokuStatus::Ongoing)
+                && self.gm_board.turn == GomokuStone::White
+            {
+                if let Some((ar, ac)) = self.gm_board.choose_ai_move(self.difficulty) {
+                    if let Ok(after_ai) = self.gm_board.play(ar, ac) {
+                        self.gm_board = after_ai;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for ChessAcademyApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_chess_ai(ctx);
+
+        let palette = self.theme.palette();
+        let mut visuals = if palette.is_dark {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        visuals.panel_fill = palette.panel;
+        visuals.window_fill = palette.card;
+        visuals.override_text_color = Some(palette.text);
+        visuals.widgets.inactive.bg_fill = palette.card;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border);
+        visuals.widgets.hovered.bg_fill = palette.accent.linear_multiply(0.32);
+        visuals.selection.bg_fill = palette.accent;
+        ctx.set_visuals(visuals);
+
+        // Top Navigation Bar.
+        egui::TopBottomPanel::top("top_bar")
+            .frame(
+                egui::Frame::none()
+                    .fill(palette.panel)
+                    .inner_margin(egui::Margin::symmetric(12.0, 8.0))
+                    .stroke(Stroke::new(1.0, palette.border)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(UiText::APP_TITLE.get(self.lang))
+                            .strong()
+                            .size(18.0)
+                            .color(palette.accent),
+                    );
+                    ui.separator();
+
+                    for kind in GameKind::ALL {
+                        let active = self.game == kind;
+                        if ui.selectable_label(active, kind.label(self.lang)).clicked() {
+                            self.game = kind;
+                            if self.mode == AppMode::Academy {
+                                match kind {
+                                    GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
+                                    GameKind::Checkers => self.load_checkers_lesson(self.chk_lesson_idx),
+                                    GameKind::ChineseCheckers => self.load_cc_lesson(self.cc_lesson_idx),
+                                    GameKind::Go => self.load_go_lesson(self.go_lesson_idx),
+                                    GameKind::Gomoku => self.load_gomoku_lesson(self.gm_lesson_idx),
+                                }
+                            }
+                        }
+                    }
+
+                    ui.separator();
+
+                    if ui
+                        .selectable_label(self.mode == AppMode::PlayVsAi, UiText::MODE_PLAY.get(self.lang))
+                        .clicked()
+                    {
+                        self.mode = AppMode::PlayVsAi;
+                    }
+                    if ui
+                        .selectable_label(self.mode == AppMode::Academy, UiText::MODE_ACADEMY.get(self.lang))
+                        .clicked()
+                    {
+                        self.mode = AppMode::Academy;
+                        match self.game {
+                            GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
+                            GameKind::Checkers => self.load_checkers_lesson(self.chk_lesson_idx),
+                            GameKind::ChineseCheckers => self.load_cc_lesson(self.cc_lesson_idx),
+                            GameKind::Go => self.load_go_lesson(self.go_lesson_idx),
+                            GameKind::Gomoku => self.load_gomoku_lesson(self.gm_lesson_idx),
+                        }
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Language switcher.
+                        egui::ComboBox::from_id_salt("lang_select")
+                            .width(88.0)
+                            .selected_text(self.lang.label())
+                            .show_ui(ui, |ui| {
+                                for l in Lang::ALL {
+                                    ui.selectable_value(&mut self.lang, l, l.label());
+                                }
+                            });
+
+                        // Theme switcher.
+                        egui::ComboBox::from_id_salt("theme_select")
+                            .width(96.0)
+                            .selected_text(self.theme.label(self.lang))
+                            .show_ui(ui, |ui| {
+                                for t in ThemeKind::ALL {
+                                    ui.selectable_value(&mut self.theme, t, t.label(self.lang));
+                                }
+                            });
+
+                        // Difficulty switcher (Play mode).
+                        if self.mode == AppMode::PlayVsAi {
+                            egui::ComboBox::from_id_salt("diff_select")
+                                .width(100.0)
+                                .selected_text(self.difficulty.label(self.lang))
+                                .show_ui(ui, |ui| {
+                                    for d in Difficulty::ALL {
+                                        ui.selectable_value(&mut self.difficulty, d, d.label(self.lang));
+                                    }
+                                });
+                        }
+                    });
+                });
+            });
+
+        // Right Coaching & Academy Panel.
+        egui::SidePanel::right("side_panel")
+            .default_width(350.0)
+            .min_width(300.0)
+            .max_width(430.0)
+            .frame(
+                egui::Frame::none()
+                    .fill(palette.panel)
+                    .inner_margin(egui::Margin::same(14.0))
+                    .stroke(Stroke::new(1.0, palette.border)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    match self.game {
+                        GameKind::Chess => self.render_chess_panel(ui, palette),
+                        GameKind::Checkers => self.render_checkers_panel(ui, palette),
+                        GameKind::ChineseCheckers => self.render_cc_panel(ui, palette),
+                        GameKind::Go => self.render_go_panel(ui, palette),
+                        GameKind::Gomoku => self.render_gomoku_panel(ui, palette),
+                    }
+                });
+            });
+
+        // Central Board Canvas.
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(palette.bg).inner_margin(egui::Margin::same(10.0)))
+            .show(ctx, |ui| {
+                match self.game {
+                    GameKind::Chess => {
+                        let legal_targets: Vec<ChessMove> = self
+                            .chess_selected
+                            .map(|sel| {
+                                self.chess_pos
+                                    .generate_legal_moves()
+                                    .into_iter()
+                                    .filter(|m| m.from == sel)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+
+                        let hanging = if self.show_coach_overlays && self.mode == AppMode::PlayVsAi {
+                            coach::find_hanging_squares(&self.chess_pos, self.chess_pos.side_to_move)
+                        } else {
+                            Vec::new()
+                        };
+
+                        let mut arrows = Vec::new();
+                        if let Some((f, t)) = self.chess_hint_arrow {
+                            let kind = if self.mode == AppMode::Academy {
+                                ArrowKind::AcademyGuide
+                            } else {
+                                ArrowKind::CoachBest
+                            };
+                            arrows.push((f, t, kind));
+                        }
+                        if self.show_coach_overlays && self.mode == AppMode::PlayVsAi {
+                            if let Some(ref fb) = self.chess_coach_feedback {
+                                if let Some((bf, bt)) = fb.better_move_arrow {
+                                    arrows.push((bf, bt, ArrowKind::Threat));
+                                }
+                            }
+                        }
+
+                        let clicked = render_chess_board(
+                            ui,
+                            &ChessRenderOptions {
+                                pos: &self.chess_pos,
+                                flipped: self.chess_flipped,
+                                selected_sq: self.chess_selected,
+                                legal_targets: &legal_targets,
+                                last_move: self.chess_last_move,
+                                hanging_squares: &hanging,
+                                arrows: &arrows,
+                                show_safe_dots: self.show_safe_dots,
+                                eval_white_cp: self.chess_eval_white_cp,
+                                interactive: self.chess_ai_rx.is_none(),
+                                palette,
+                            },
+                        );
+                        if let Some(sq) = clicked {
+                            self.handle_chess_click(sq);
+                        }
+
+                        // Promotion picker modal.
+                        if let Some((from, to)) = self.chess_promo_pending {
+                            egui::Window::new(UiText::LABEL_CHOOSE_PROMOTION.get(self.lang))
+                                .collapsible(false)
+                                .resizable(false)
+                                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                                .show(ctx, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for pk in [
+                                            PieceKind::Queen,
+                                            PieceKind::Rook,
+                                            PieceKind::Bishop,
+                                            PieceKind::Knight,
+                                        ] {
+                                            let label = format!("{:?}", pk);
+                                            if ui.button(label).clicked() {
+                                                let mv = ChessMove {
+                                                    from,
+                                                    to,
+                                                    promotion: Some(pk),
+                                                    is_en_passant: false,
+                                                    is_castle: false,
+                                                };
+                                                self.chess_promo_pending = None;
+                                                self.apply_chess_player_move(mv);
+                                            }
+                                        }
+                                    });
+                                });
+                        }
+                    }
+                    GameKind::Checkers => {
+                        let legal = self.chk_board.legal_moves();
+                        if let Some(sq) = board_renderers::render_checkers_board(
+                            ui,
+                            &self.chk_board,
+                            self.chk_selected,
+                            &legal,
+                            self.chk_hint.as_ref(),
+                            palette,
+                        ) {
+                            self.handle_checkers_click(sq);
+                        }
+                    }
+                    GameKind::ChineseCheckers => {
+                        let legal_from = self
+                            .cc_selected
+                            .map(|h| self.cc_board.legal_moves_from(h))
+                            .unwrap_or_default();
+                        if let Some(h) = board_renderers::render_chinese_checkers_board(
+                            ui,
+                            &self.cc_board,
+                            self.cc_selected,
+                            &legal_from,
+                            self.cc_hint.as_ref(),
+                            palette,
+                        ) {
+                            self.handle_cc_click(h);
+                        }
+                    }
+                    GameKind::Go => {
+                        if let Some(rc) = board_renderers::render_go_board(
+                            ui,
+                            &self.go_board,
+                            self.show_coach_overlays,
+                            self.go_hint,
+                            palette,
+                        ) {
+                            self.handle_go_click(rc);
+                        }
+                    }
+                    GameKind::Gomoku => {
+                        if let Some(rc) = board_renderers::render_gomoku_board(
+                            ui,
+                            &self.gm_board,
+                            self.show_coach_overlays,
+                            self.gm_hint,
+                            palette,
+                        ) {
+                            self.handle_gomoku_click(rc);
+                        }
+                    }
+                }
+            });
+    }
+}
+
+// =============================================================================
+// Side Panel Builders
+// =============================================================================
+impl ChessAcademyApp {
+    fn render_chess_panel(&mut self, ui: &mut egui::Ui, palette: theme::Palette) {
+        if self.mode == AppMode::Academy {
+            self.render_chess_academy_panel(ui, palette);
+            return;
+        }
+
+        // Status banner.
+        let status_text = match self.chess_pos.game_status() {
+            GameStatus::Ongoing => {
+                if self.chess_ai_rx.is_some() {
+                    UiText::LABEL_AI_THINKING.get(self.lang).to_string()
+                } else {
+                    let turn = match self.chess_pos.side_to_move {
+                        Color::White => UiText::WHITE_TURN.get(self.lang),
+                        Color::Black => UiText::BLACK_TURN.get(self.lang),
+                    };
+                    if self.chess_pos.is_in_check(self.chess_pos.side_to_move) {
+                        format!("{turn}  {}", UiText::CHECK.get(self.lang))
+                    } else {
+                        turn.to_string()
+                    }
+                }
+            }
+            GameStatus::Checkmate(Color::White) => UiText::CHECKMATE_WHITE.get(self.lang).to_string(),
+            GameStatus::Checkmate(Color::Black) => UiText::CHECKMATE_BLACK.get(self.lang).to_string(),
+            GameStatus::Stalemate => UiText::STALEMATE.get(self.lang).to_string(),
+            GameStatus::DrawFiftyMove => UiText::DRAW_FIFTY.get(self.lang).to_string(),
+            GameStatus::DrawInsufficientMaterial => UiText::DRAW_INSUFFICIENT.get(self.lang).to_string(),
+            GameStatus::DrawRepetition => UiText::DRAW_REPETITION.get(self.lang).to_string(),
+        };
+
+        card_frame(palette).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(status_text).strong().size(15.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let eval_str = ai::format_eval_score(self.chess_eval_white_cp);
+                    ui.label(RichText::new(eval_str).monospace().color(palette.accent).strong());
+                });
+            });
+            let mat = self.chess_pos.material_diff_white();
+            let mat_label = if mat > 0 {
+                format!("White +{mat}")
+            } else if mat < 0 {
+                format!("Black +{}", -mat)
+            } else {
+                "=".to_string()
+            };
+            ui.label(RichText::new(format!("Material: {mat_label}")).small().color(palette.muted));
+        });
+        ui.add_space(8.0);
+
+        // Action buttons.
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() && self.chess_ai_rx.is_none() {
+                let res = ai::analyze_position(&self.chess_pos, 3, 250);
+                if let Some(bm) = res.best_move {
+                    self.chess_hint_arrow = Some((bm.from, bm.to));
+                }
+            }
+            if ui.button(UiText::BTN_UNDO.get(self.lang)).clicked() && self.chess_ai_rx.is_none() {
+                if let Some((prev_pos, prev_san, prev_uci, prev_last)) = self.chess_undo.pop() {
+                    self.chess_pos = prev_pos;
+                    self.chess_san_history = prev_san;
+                    self.chess_uci_history = prev_uci;
+                    self.chess_last_move = prev_last;
+                    self.chess_selected = None;
+                    self.chess_hint_arrow = None;
+                    self.chess_coach_feedback = None;
+                    self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
+                }
+            }
+            if ui.button(UiText::BTN_FLIP.get(self.lang)).clicked() {
+                self.chess_flipped = !self.chess_flipped;
+            }
+            if ui.button(UiText::BTN_NEW_GAME.get(self.lang)).clicked() {
+                self.new_chess_game();
+            }
+        });
+        ui.add_space(8.0);
+
+        // Coach toggles.
+        ui.checkbox(&mut self.show_coach_overlays, UiText::LABEL_COACH_OVERLAYS.get(self.lang));
+        ui.checkbox(&mut self.show_safe_dots, UiText::LABEL_SAFE_SQUARES.get(self.lang));
+        ui.add_space(8.0);
+
+        // Live AI Coach Card.
+        card_frame(palette).show(ui, |ui| {
+            ui.label(
+                RichText::new(UiText::LABEL_LIVE_COACH.get(self.lang))
+                    .strong()
+                    .color(palette.accent),
+            );
+            ui.separator();
+
+            if let Some(opening) = coach::recognize_opening(&self.chess_uci_history) {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        UiText::LABEL_OPENING.get(self.lang),
+                        opening.name.get(self.lang)
+                    ))
+                    .strong()
+                    .size(13.0),
+                );
+                ui.label(RichText::new(opening.idea.get(self.lang)).small().color(palette.muted));
+                ui.add_space(6.0);
+            }
+
+            if let Some(ref fb) = self.chess_coach_feedback {
+                let badge_col = match fb.quality {
+                    coach::MoveQuality::Book => Color32::from_rgb(138, 174, 242),
+                    coach::MoveQuality::Best => Color32::from_rgb(46, 204, 113),
+                    coach::MoveQuality::Good => Color32::from_rgb(120, 210, 148),
+                    coach::MoveQuality::Inaccuracy => Color32::from_rgb(245, 202, 72),
+                    coach::MoveQuality::Mistake => Color32::from_rgb(242, 140, 62),
+                    coach::MoveQuality::Blunder => Color32::from_rgb(235, 72, 68),
+                };
+                ui.label(RichText::new(fb.quality.label(self.lang)).strong().color(badge_col));
+                ui.label(RichText::new(&fb.message).size(13.0));
+            } else {
+                ui.label(RichText::new(UiText::WELCOME_CHESS.get(self.lang)).size(13.0));
+            }
+        });
+
+        ui.add_space(10.0);
+
+        // Move History.
+        ui.label(RichText::new(UiText::LABEL_MOVE_HISTORY.get(self.lang)).strong());
+        card_frame(palette).show(ui, |ui| {
+            let mut text = String::new();
+            for (i, pair) in self.chess_san_history.chunks(2).enumerate() {
+                if pair.len() == 2 {
+                    text.push_str(&format!("{}. {}  {}   ", i + 1, pair[0], pair[1]));
+                } else {
+                    text.push_str(&format!("{}. {}", i + 1, pair[0]));
+                }
+                if (i + 1) % 3 == 0 {
+                    text.push('\n');
+                }
+            }
+            if text.is_empty() {
+                ui.label(RichText::new("—").color(palette.muted));
+            } else {
+                ui.label(RichText::new(text).monospace().size(12.5));
+            }
+        });
+
+        // Subtle legend reminding users what piece icons look like? Vector pieces are self-explanatory!
+        let _ = Piece::new(Color::White, PieceKind::Pawn);
+    }
+
+    fn render_chess_academy_panel(&mut self, ui: &mut egui::Ui, palette: theme::Palette) {
+        // Track Tabs.
+        ui.horizontal_wrapped(|ui| {
+            for tr in ChessTrack::ALL {
+                if ui.selectable_label(self.chess_track == tr, tr.label(self.lang)).clicked() {
+                    self.chess_track = tr;
+                    if let Some((first_idx, _)) = lessons_in_track(tr).first() {
+                        self.load_chess_lesson(*first_idx);
+                    }
+                }
+            }
+        });
+        ui.separator();
+
+        // Lesson selector list for current track.
+        let list = lessons_in_track(self.chess_track);
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(UiText::LABEL_LESSONS.get(self.lang)).strong().color(palette.accent));
+            for (idx, lesson) in list {
+                let done = self.completed_lessons.contains(lesson.id);
+                let prefix = if done { "✓ " } else { "• " };
+                let label = format!("{prefix}{}", lesson.title.get(self.lang));
+                if ui.selectable_label(self.chess_lesson_idx == idx, label).clicked() {
+                    self.load_chess_lesson(idx);
+                }
+            }
+        });
+        ui.add_space(10.0);
+
+        let lessons = all_lessons();
+        let lesson = &lessons[self.chess_lesson_idx];
+
+        // Active Lesson Card.
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(lesson.title.get(self.lang)).strong().size(16.0));
+            ui.add_space(4.0);
+            ui.label(RichText::new(UiText::LABEL_OBJECTIVE.get(self.lang)).strong().color(palette.accent));
+            ui.label(RichText::new(lesson.summary.get(self.lang)).size(13.0));
+            ui.add_space(6.0);
+            ui.label(RichText::new(UiText::LABEL_PRINCIPLE.get(self.lang)).strong().color(palette.accent));
+            ui.label(RichText::new(lesson.principle.get(self.lang)).small().color(palette.muted));
+            ui.add_space(6.0);
+
+            let total = lesson.steps.len();
+            let cur = self.chess_lesson_step.min(total);
+            ui.label(
+                RichText::new(format!("{}: {cur}/{total}", UiText::LABEL_STEP.get(self.lang)))
+                    .monospace()
+                    .strong(),
+            );
+
+            if let Some((ok, ref msg)) = self.chess_lesson_msg {
+                ui.add_space(6.0);
+                let col = if ok {
+                    Color32::from_rgb(46, 204, 113)
+                } else {
+                    Color32::from_rgb(245, 130, 56)
+                };
+                ui.label(RichText::new(msg).color(col).strong());
+            }
+
+            if self.chess_lesson_done {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(UiText::LESSON_COMPLETE.get(self.lang))
+                        .color(Color32::from_rgb(46, 204, 113))
+                        .strong(),
+                );
+            }
+
+            ui.add_space(8.0);
+            ui.horizontal_wrapped(|ui| {
+                if !self.chess_lesson_done && ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                    let step = &lesson.steps[self.chess_lesson_step];
+                    self.chess_lesson_hint_level = (self.chess_lesson_hint_level + 1).min(3);
+                    self.chess_lesson_msg = Some((true, step.hint.get(self.lang).to_string()));
+                    if let Some(target_mv) = self.chess_pos.find_legal_move_uci(step.expected_uci) {
+                        if self.chess_lesson_hint_level >= 2 {
+                            self.chess_selected = Some(target_mv.from);
+                        }
+                        if self.chess_lesson_hint_level >= 3 {
+                            self.chess_hint_arrow = Some((target_mv.from, target_mv.to));
+                        }
+                    }
+                }
+                if ui.button(UiText::BTN_RETRY.get(self.lang)).clicked() {
+                    self.load_chess_lesson(self.chess_lesson_idx);
+                }
+                if self.chess_lesson_idx + 1 < lessons.len()
+                    && ui.button(UiText::BTN_NEXT_LESSON.get(self.lang)).clicked()
+                {
+                    self.load_chess_lesson(self.chess_lesson_idx + 1);
+                }
+            });
+        });
+    }
+
+    fn render_checkers_panel(&mut self, ui: &mut egui::Ui, palette: theme::Palette) {
+        if self.mode == AppMode::Academy {
+            let lessons = checkers_lessons();
+            card_frame(palette).show(ui, |ui| {
+                ui.label(RichText::new(UiText::LABEL_LESSONS.get(self.lang)).strong().color(palette.accent));
+                for (i, l) in lessons.iter().enumerate() {
+                    let p = if self.completed_lessons.contains(l.id) { "✓ " } else { "• " };
+                    if ui.selectable_label(self.chk_lesson_idx == i, format!("{p}{}", l.title.get(self.lang))).clicked() {
+                        self.load_checkers_lesson(i);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            let l = &lessons[self.chk_lesson_idx];
+            card_frame(palette).show(ui, |ui| {
+                ui.label(RichText::new(l.title.get(self.lang)).strong().size(16.0));
+                ui.label(RichText::new(l.objective.get(self.lang)).size(13.0));
+                ui.add_space(4.0);
+                ui.label(RichText::new(l.principle.get(self.lang)).small().color(palette.muted));
+                if let Some((ok, ref m)) = self.chk_msg {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(m).strong().color(if ok { Color32::from_rgb(46, 204, 113) } else { Color32::from_rgb(245, 130, 56) }));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                        if let Some(mv) = self
+                            .chk_board
+                            .legal_moves()
+                            .into_iter()
+                            .find(|m| m.from() == l.expected_from && m.to() == l.expected_to)
+                        {
+                            self.chk_hint = Some(mv);
+                        }
+                    }
+                    if ui.button(UiText::BTN_RETRY.get(self.lang)).clicked() {
+                        self.load_checkers_lesson(self.chk_lesson_idx);
+                    }
+                    if self.chk_lesson_idx + 1 < lessons.len() && ui.button(UiText::BTN_NEXT_LESSON.get(self.lang)).clicked() {
+                        self.load_checkers_lesson(self.chk_lesson_idx + 1);
+                    }
+                });
+            });
+            return;
+        }
+
+        let status = match self.chk_board.status() {
+            CheckersStatus::Ongoing => {
+                if self.chk_board.turn == CheckersColor::Red {
+                    UiText::CHECKERS_YOUR_TURN.get(self.lang)
+                } else {
+                    UiText::CHECKERS_AI_TURN.get(self.lang)
+                }
+            }
+            CheckersStatus::Won(CheckersColor::Red) => UiText::CHECKERS_YOU_WIN.get(self.lang),
+            CheckersStatus::Won(CheckersColor::Cream) => UiText::CHECKERS_AI_WIN.get(self.lang),
+        };
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(status).strong().size(15.0));
+            ui.label(
+                RichText::new(format!(
+                    "Red: {}  |  Cream: {}",
+                    self.chk_board.piece_count(CheckersColor::Red),
+                    self.chk_board.piece_count(CheckersColor::Cream)
+                ))
+                .small()
+                .color(palette.muted),
+            );
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                self.chk_hint = self.chk_board.choose_ai_move(Difficulty::Master);
+            }
+            if ui.button(UiText::BTN_NEW_GAME.get(self.lang)).clicked() {
+                self.chk_board = CheckersBoard::new();
+                self.chk_selected = None;
+                self.chk_hint = None;
+            }
+        });
+        ui.add_space(8.0);
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(UiText::LABEL_LIVE_COACH.get(self.lang)).strong().color(palette.accent));
+            ui.label(RichText::new(UiText::CHECKERS_WELCOME.get(self.lang)).size(13.0));
+        });
+    }
+
+    fn render_cc_panel(&mut self, ui: &mut egui::Ui, palette: theme::Palette) {
+        if self.mode == AppMode::Academy {
+            let lessons = cc_lessons();
+            card_frame(palette).show(ui, |ui| {
+                ui.label(RichText::new(UiText::LABEL_LESSONS.get(self.lang)).strong().color(palette.accent));
+                for (i, l) in lessons.iter().enumerate() {
+                    let p = if self.completed_lessons.contains(l.id) { "✓ " } else { "• " };
+                    if ui.selectable_label(self.cc_lesson_idx == i, format!("{p}{}", l.title.get(self.lang))).clicked() {
+                        self.load_cc_lesson(i);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            let l = &lessons[self.cc_lesson_idx];
+            card_frame(palette).show(ui, |ui| {
+                ui.label(RichText::new(l.title.get(self.lang)).strong().size(16.0));
+                ui.label(RichText::new(l.objective.get(self.lang)).size(13.0));
+                ui.add_space(4.0);
+                ui.label(RichText::new(l.principle.get(self.lang)).small().color(palette.muted));
+                if let Some((ok, ref m)) = self.cc_msg {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(m).strong().color(if ok { Color32::from_rgb(46, 204, 113) } else { Color32::from_rgb(245, 130, 56) }));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                        if let Some(mv) = self
+                            .cc_board
+                            .legal_moves_from(l.expected_from)
+                            .into_iter()
+                            .find(|m| m.to() == l.expected_to)
+                        {
+                            self.cc_hint = Some(mv);
+                            self.cc_selected = Some(l.expected_from);
+                        }
+                    }
+                    if ui.button(UiText::BTN_RETRY.get(self.lang)).clicked() {
+                        self.load_cc_lesson(self.cc_lesson_idx);
+                    }
+                    if self.cc_lesson_idx + 1 < lessons.len() && ui.button(UiText::BTN_NEXT_LESSON.get(self.lang)).clicked() {
+                        self.load_cc_lesson(self.cc_lesson_idx + 1);
+                    }
+                });
+            });
+            return;
+        }
+
+        let status = match self.cc_board.status() {
+            CcStatus::Ongoing => UiText::CC_YOUR_TURN.get(self.lang),
+            CcStatus::Won(CcPlayer::South) => UiText::CC_YOU_WIN.get(self.lang),
+            CcStatus::Won(CcPlayer::North) => UiText::CC_AI_WIN.get(self.lang),
+        };
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(status).strong().size(15.0));
+            ui.label(
+                RichText::new(format!(
+                    "South: {}/10  |  North: {}/10",
+                    self.cc_board.progress_count(CcPlayer::South),
+                    self.cc_board.progress_count(CcPlayer::North)
+                ))
+                .small()
+                .color(palette.muted),
+            );
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                if let Some(hm) = self.cc_board.best_hint() {
+                    self.cc_selected = Some(hm.from());
+                    self.cc_hint = Some(hm);
+                }
+            }
+            if ui.button(UiText::BTN_NEW_GAME.get(self.lang)).clicked() {
+                self.cc_board = CcBoard::new();
+                self.cc_selected = None;
+                self.cc_hint = None;
+            }
+        });
+        ui.add_space(8.0);
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(UiText::LABEL_LIVE_COACH.get(self.lang)).strong().color(palette.accent));
+            ui.label(RichText::new(UiText::CC_WELCOME.get(self.lang)).size(13.0));
+        });
+    }
+
+    fn render_go_panel(&mut self, ui: &mut egui::Ui, palette: theme::Palette) {
+        if self.mode == AppMode::Academy {
+            let lessons = go_lessons();
+            card_frame(palette).show(ui, |ui| {
+                ui.label(RichText::new(UiText::LABEL_LESSONS.get(self.lang)).strong().color(palette.accent));
+                for (i, l) in lessons.iter().enumerate() {
+                    let p = if self.completed_lessons.contains(l.id) { "✓ " } else { "• " };
+                    if ui.selectable_label(self.go_lesson_idx == i, format!("{p}{}", l.title.get(self.lang))).clicked() {
+                        self.load_go_lesson(i);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            let l = &lessons[self.go_lesson_idx];
+            card_frame(palette).show(ui, |ui| {
+                ui.label(RichText::new(l.title.get(self.lang)).strong().size(16.0));
+                ui.label(RichText::new(l.objective.get(self.lang)).size(13.0));
+                ui.add_space(4.0);
+                ui.label(RichText::new(l.principle.get(self.lang)).small().color(palette.muted));
+                if let Some((ok, ref m)) = self.go_msg {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(m).strong().color(if ok { Color32::from_rgb(46, 204, 113) } else { Color32::from_rgb(245, 130, 56) }));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                        self.go_hint = Some(l.expected);
+                    }
+                    if ui.button(UiText::BTN_RETRY.get(self.lang)).clicked() {
+                        self.load_go_lesson(self.go_lesson_idx);
+                    }
+                    if self.go_lesson_idx + 1 < lessons.len() && ui.button(UiText::BTN_NEXT_LESSON.get(self.lang)).clicked() {
+                        self.load_go_lesson(self.go_lesson_idx + 1);
+                    }
+                });
+            });
+            return;
+        }
+
+        let sc = self.go_board.score();
+        let status = if self.go_board.is_over() {
+            UiText::GO_GAME_OVER.get(self.lang)
+        } else if self.go_board.turn == Stone::Black {
+            UiText::GO_YOUR_TURN.get(self.lang)
+        } else {
+            UiText::GO_AI_TURN.get(self.lang)
+        };
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(status).strong().size(15.0));
+            ui.label(
+                RichText::new(format!(
+                    "Black: {:.1} (cap {})  |  White: {:.1} (cap {})",
+                    sc.black_total(),
+                    sc.black_captures,
+                    sc.white_total(),
+                    sc.white_captures
+                ))
+                .small()
+                .color(palette.muted),
+            );
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(UiText::BTN_PASS.get(self.lang)).clicked() && !self.go_board.is_over() {
+                self.go_board = self.go_board.pass();
+                if !self.go_board.is_over() && self.go_board.turn == Stone::White {
+                    if let Some((ar, ac)) = self.go_board.choose_ai_move(self.difficulty) {
+                        if let Ok(after_ai) = self.go_board.play(ar, ac) {
+                            self.go_board = after_ai;
+                        }
+                    } else {
+                        self.go_board = self.go_board.pass();
+                    }
+                }
+            }
+            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                self.go_hint = self.go_board.choose_ai_move(Difficulty::Master);
+            }
+            if ui.button(UiText::BTN_NEW_GAME.get(self.lang)).clicked() {
+                self.go_board = GoBoard::new();
+                self.go_hint = None;
+                self.go_msg = None;
+            }
+        });
+        ui.add_space(6.0);
+        ui.checkbox(&mut self.show_coach_overlays, UiText::LABEL_COACH_OVERLAYS.get(self.lang));
+        ui.add_space(8.0);
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(UiText::LABEL_LIVE_COACH.get(self.lang)).strong().color(palette.accent));
+            if !self.go_board.atari_stones().is_empty() {
+                ui.label(
+                    RichText::new(UiText::GO_ATARI_ALERT.get(self.lang))
+                        .color(Color32::from_rgb(245, 92, 68))
+                        .strong(),
+                );
+            }
+            ui.label(RichText::new(UiText::GO_WELCOME.get(self.lang)).size(13.0));
+        });
+    }
+
+    fn render_gomoku_panel(&mut self, ui: &mut egui::Ui, palette: theme::Palette) {
+        if self.mode == AppMode::Academy {
+            let lessons = gomoku_lessons();
+            card_frame(palette).show(ui, |ui| {
+                ui.label(RichText::new(UiText::LABEL_LESSONS.get(self.lang)).strong().color(palette.accent));
+                for (i, l) in lessons.iter().enumerate() {
+                    let p = if self.completed_lessons.contains(l.id) { "✓ " } else { "• " };
+                    if ui.selectable_label(self.gm_lesson_idx == i, format!("{p}{}", l.title.get(self.lang))).clicked() {
+                        self.load_gomoku_lesson(i);
+                    }
+                }
+            });
+            ui.add_space(8.0);
+            let l = &lessons[self.gm_lesson_idx];
+            card_frame(palette).show(ui, |ui| {
+                ui.label(RichText::new(l.title.get(self.lang)).strong().size(16.0));
+                ui.label(RichText::new(l.objective.get(self.lang)).size(13.0));
+                ui.add_space(4.0);
+                ui.label(RichText::new(l.principle.get(self.lang)).small().color(palette.muted));
+                if let Some((ok, ref m)) = self.gm_msg {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(m).strong().color(if ok { Color32::from_rgb(46, 204, 113) } else { Color32::from_rgb(245, 130, 56) }));
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                        self.gm_hint = Some(l.expected);
+                    }
+                    if ui.button(UiText::BTN_RETRY.get(self.lang)).clicked() {
+                        self.load_gomoku_lesson(self.gm_lesson_idx);
+                    }
+                    if self.gm_lesson_idx + 1 < lessons.len() && ui.button(UiText::BTN_NEXT_LESSON.get(self.lang)).clicked() {
+                        self.load_gomoku_lesson(self.gm_lesson_idx + 1);
+                    }
+                });
+            });
+            return;
+        }
+
+        let status = match self.gm_board.status() {
+            GomokuStatus::Ongoing => UiText::GOMOKU_YOUR_TURN.get(self.lang),
+            GomokuStatus::Won {
+                winner: GomokuStone::Black,
+                ..
+            } => UiText::GOMOKU_YOU_WIN.get(self.lang),
+            GomokuStatus::Won {
+                winner: GomokuStone::White,
+                ..
+            } => UiText::GOMOKU_AI_WIN.get(self.lang),
+            GomokuStatus::Draw => UiText::GOMOKU_DRAW.get(self.lang),
+        };
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(status).strong().size(15.0));
+        });
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
+                self.gm_hint = self.gm_board.choose_ai_move(Difficulty::Master);
+            }
+            if ui.button(UiText::BTN_NEW_GAME.get(self.lang)).clicked() {
+                self.gm_board = GomokuBoard::new();
+                self.gm_hint = None;
+            }
+        });
+        ui.add_space(6.0);
+        ui.checkbox(&mut self.show_coach_overlays, UiText::LABEL_COACH_OVERLAYS.get(self.lang));
+        ui.add_space(8.0);
+        card_frame(palette).show(ui, |ui| {
+            ui.label(RichText::new(UiText::LABEL_LIVE_COACH.get(self.lang)).strong().color(palette.accent));
+            ui.label(RichText::new(UiText::GOMOKU_WELCOME.get(self.lang)).size(13.0));
+        });
+    }
+}
+
+fn card_frame(palette: theme::Palette) -> egui::Frame {
+    egui::Frame::none()
+        .fill(palette.card)
+        .rounding(Rounding::same(8.0))
+        .inner_margin(egui::Margin::same(12.0))
+        .stroke(Stroke::new(1.0, palette.border))
+}
