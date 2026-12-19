@@ -37,6 +37,7 @@ impl CcMove {
     pub fn to(&self) -> Hex {
         *self.path.last().unwrap()
     }
+    #[cfg(test)]
     pub fn is_jump(&self) -> bool {
         if self.path.len() > 2 {
             return true;

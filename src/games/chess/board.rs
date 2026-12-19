@@ -25,14 +25,6 @@ impl Color {
             Color::Black => Color::White,
         }
     }
-
-    #[inline]
-    pub fn index(self) -> usize {
-        match self {
-            Color::White => 0,
-            Color::Black => 1,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,6 +108,7 @@ impl Piece {
         Self { color, kind }
     }
 
+    #[cfg(test)]
     pub fn to_fen_char(self) -> char {
         let c = self.kind.fen_char();
         match self.color {
@@ -312,6 +305,7 @@ impl Position {
         Ok(pos)
     }
 
+    #[cfg(test)]
     pub fn to_fen(&self) -> String {
         let mut s = String::with_capacity(64);
         for rank in (0..8u8).rev() {
@@ -733,8 +727,8 @@ impl Position {
                                 }
                             }
                         }
-                        Color::Black if sq == sq_index(4, 7) => {
-                            if !self.square_attacked_by(sq_index(4, 7), them) {
+                        Color::Black if sq == sq_index(4, 7)
+                            && !self.square_attacked_by(sq_index(4, 7), them) => {
                                 if self.castling & CASTLE_BK != 0
                                     && self.board[sq_index(5, 7) as usize].is_none()
                                     && self.board[sq_index(6, 7) as usize].is_none()
@@ -769,7 +763,6 @@ impl Position {
                                     });
                                 }
                             }
-                        }
                         _ => {}
                     }
                 }
@@ -997,6 +990,7 @@ impl Position {
         san
     }
 
+    #[cfg(test)]
     pub fn perft(&self, depth: u8) -> u64 {
         if depth == 0 {
             return 1;

@@ -47,6 +47,18 @@ fn notices_a_piece_that_was_already_in_danger() {
 }
 
 #[test]
+fn a_greedy_capture_does_not_hide_the_piece_left_in_danger() {
+    // Rxa7 wins a pawn, but the knight on d4 was already attacked by the pawn on e5.
+    let fb = grade("6k1/p4pp1/7p/4p3/3N4/8/5PPP/R5K1 w - - 0 1", "a1a7");
+    assert!(
+        matches!(fb.reason, Reason::Loses { blame: Blame::StillInDanger, .. }),
+        "{:?}",
+        fb.reason
+    );
+    assert_says(&fb, "Tu caballo de d4 ya estaba en peligro");
+}
+
+#[test]
 fn notices_the_defender_that_left() {
     // The knight on f3 is all that protects the bishop on d4.
     let fb = grade("3r2k1/5ppp/8/8/3B4/5N2/5PPP/6K1 w - - 0 1", "f3g5");
@@ -237,6 +249,7 @@ fn check_feedback(pos: &Position, mv: ChessMove, fb: &CoachFeedback) {
             match blame {
                 Blame::Moved => assert_eq!(victim.sq, mv.to),
                 Blame::BadTrade { won } => {
+                    assert_eq!(victim.sq, mv.to);
                     let there = pos.piece_at(mv.to).map_or(PieceKind::Pawn, |p| p.kind);
                     assert_eq!(*won, there);
                 }

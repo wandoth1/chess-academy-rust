@@ -455,3 +455,22 @@ fn harder_go_levels_play_better() {
     });
     assert!(wins >= 6, "Tactical won only {wins} of 8 against Novice");
 }
+
+#[test]
+fn chess_search_always_has_a_score() {
+    // With no time at all, depth 1 still completes and sees the free queen.
+    let pos = Position::from_fen("3q2k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1").unwrap();
+    let res = ai::analyze_position(&pos, 4, 0);
+    assert!(res.depth >= 1);
+    assert_eq!(res.best_move.unwrap().to_uci(), "d1d8");
+    assert!(res.score_cp > 300, "{}", res.score_cp);
+}
+
+#[test]
+fn go_ai_accepts_a_won_game() {
+    for level in [Difficulty::Novice, Difficulty::Club, Difficulty::Tactical, Difficulty::Master] {
+        // White stands alone on the board and Black passes.
+        let won = GoBoard::new().pass().play(4, 4).unwrap().pass();
+        assert_eq!(won.choose_ai_move(level), None, "{level:?} kept playing");
+    }
+}

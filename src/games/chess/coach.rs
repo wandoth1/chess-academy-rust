@@ -163,7 +163,6 @@ pub const OPENING_BOOK: &[OpeningInfo] = &[
 pub struct MatchedOpening {
     pub name: LocalizedText,
     pub idea: LocalizedText,
-    pub next_book_uci: Option<&'static str>,
 }
 
 /// Returns the deepest matching opening from the played UCI move list.
@@ -182,43 +181,7 @@ pub fn recognize_opening(played_uci: &[String]) -> Option<MatchedOpening> {
         }
     }
 
-    if let Some(info) = best {
-        // Check if any opening extends this sequence for a book suggestion.
-        let next_book_uci = OPENING_BOOK
-            .iter()
-            .filter(|e| e.moves.len() > played_uci.len())
-            .find(|e| {
-                played_uci
-                    .iter()
-                    .zip(e.moves.iter())
-                    .all(|(a, b)| a.as_str() == *b)
-            })
-            .map(|e| e.moves[played_uci.len()]);
-        return Some(MatchedOpening {
-            name: info.name,
-            idea: info.idea,
-            next_book_uci,
-        });
-    }
-
-    // Still in opening prefix before a full name matches? Offer a book nudge.
-    let prefix_match = OPENING_BOOK.iter().find(|e| {
-        e.moves.len() > played_uci.len()
-            && played_uci
-                .iter()
-                .zip(e.moves.iter())
-                .all(|(a, b)| a.as_str() == *b)
-    });
-    if let Some(info) = prefix_match {
-        if !played_uci.is_empty() {
-            return Some(MatchedOpening {
-                name: info.name,
-                idea: info.idea,
-                next_book_uci: Some(info.moves[played_uci.len()]),
-            });
-        }
-    }
-    None
+    best.map(|info| MatchedOpening { name: info.name, idea: info.idea })
 }
 
 /// The move the coach would have played.
@@ -413,10 +376,8 @@ fn explain_reply(
     if net < tactics::WORTH_TELLING {
         return None; // An even trade: the problem lies elsewhere.
     }
-    let blame = if let Some(won) = won {
-        Blame::BadTrade { won }
-    } else if victim.sq == played.to {
-        Blame::Moved
+    let blame = if victim.sq == played.to {
+        won.map_or(Blame::Moved, |won| Blame::BadTrade { won })
     } else if was_in_danger(before, victim.sq) {
         Blame::StillInDanger
     } else if tactics::attacks(before, played.from, victim.sq) && !defended {

@@ -26,14 +26,14 @@ An interactive native desktop **Chess & East Asian Board Games Academy** built i
   - Only claims a tactic when no answer saves the material; otherwise it falls back to general principles
   - Opening book recognizer (12 classic openings with strategic ideas)
   - Hanging-piece warning rings, safe-vs-attacked legal move dots, vertical evaluation bar, and vector hint arrows
-  - Non-blocking background chess AI (4 difficulty levels: *Novice*, *Club*, *Tactical*, *Master*)
+  - Slow AI moves, hints and the coach run in the background (4 difficulty levels: *Novice*, *Club*, *Tactical*, *Master*)
   - Move notation in the UI language (*Nf3* / *Cf3*)
 - **Multi-Language UI (4 Languages, Live Switching)**
   - English (`EN`), Spanish (`ES`), Japanese (`JA`), and Chinese (`ZH`)
   - Automatic system CJK fallback font loading for crisp Japanese and Chinese rendering
-- **3 Curated Themes & Custom Vector Rendering**
+- **3 Curated Themes & 3D Rendering**
   - *Walnut*, *Midnight*, and *Sakura Zen* themes
-  - Custom vector Staunton chess pieces (zero Unicode font glyph dependencies)
+  - Raymarched 3D Staunton pieces and stones, baked into sprites at startup, on a perspective board; a flat 2D view is one click away
 
 ## Architecture
 
@@ -61,9 +61,11 @@ src/
 │   └── gomoku/mod.rs          # 15×15 Gomoku engine, threat AI & 3 lessons
 └── ui/
     ├── mod.rs                 # Main eframe app, top bar, coaching/academy panels
+    ├── job.rs                 # Runs slow AI work on a background thread
     ├── persistence.rs         # Saves lesson progress and preferences
     ├── theme.rs               # Walnut, Midnight, Sakura Zen palettes
-    ├── chess_renderer.rs      # Vector Staunton pieces, eval bar, guide arrows
+    ├── sprites_3d.rs          # Raymarches the 3D pieces and stones into sprites
+    ├── chess_renderer.rs      # Chess board in 3D or 2D, eval bar, guide arrows
     └── board_renderers.rs     # Checkers, Chinese Checkers, Go, Gomoku renderers
 ```
 

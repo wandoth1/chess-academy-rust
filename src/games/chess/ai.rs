@@ -331,9 +331,10 @@ pub fn analyze_position(pos: &Position, max_depth: i32, time_limit_ms: u64) -> S
     }
 
     moves.sort_by_key(|&m| -move_order_score(pos, m));
-    let deadline = Instant::now() + Duration::from_millis(time_limit_ms);
+    let start = Instant::now();
     let mut state = SearchState {
-        deadline,
+        // Depth 1 takes a moment and always completes: without it there is no score to return.
+        deadline: start + Duration::from_secs(3600),
         aborted: false,
         nodes: 0,
     };
@@ -344,6 +345,9 @@ pub fn analyze_position(pos: &Position, max_depth: i32, time_limit_ms: u64) -> S
 
     // Iterative deepening keeps the best complete depth if time expires.
     for depth in 1..=max_depth {
+        if depth == 2 {
+            state.deadline = start + Duration::from_millis(time_limit_ms);
+        }
         let mut iter_best_move = moves[0];
         let mut iter_best_score = -INF;
         let mut alpha = -INF;
