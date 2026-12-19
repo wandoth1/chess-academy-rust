@@ -85,10 +85,10 @@ fn build_window_icon() -> egui::IconData {
             let in_badge = nx.abs() < 0.9 && ny.abs() < 0.9;
             // Simple golden crown silhouette inside dark walnut rounded square.
             let in_crown_base = ny > 0.25 && ny < 0.52 && nx.abs() < 0.58;
-            let in_crown_body = ny >= -0.05 && ny <= 0.28 && nx.abs() < 0.52;
-            let spike_l = (nx + 0.36).abs() < (0.14 - (ny + 0.05) * 0.25).max(0.0) && ny >= -0.42 && ny < -0.02;
-            let spike_m = nx.abs() < (0.16 - (ny + 0.05) * 0.25).max(0.0) && ny >= -0.52 && ny < -0.02;
-            let spike_r = (nx - 0.36).abs() < (0.14 - (ny + 0.05) * 0.25).max(0.0) && ny >= -0.42 && ny < -0.02;
+            let in_crown_body = (-0.05..=0.28).contains(&ny) && nx.abs() < 0.52;
+            let spike_l = (nx + 0.36).abs() < (0.14 - (ny + 0.05) * 0.25).max(0.0) && (-0.42..-0.02).contains(&ny);
+            let spike_m = nx.abs() < (0.16 - (ny + 0.05) * 0.25).max(0.0) && (-0.52..-0.02).contains(&ny);
+            let spike_r = (nx - 0.36).abs() < (0.14 - (ny + 0.05) * 0.25).max(0.0) && (-0.42..-0.02).contains(&ny);
 
             let (r, g, b, a) = if !in_badge {
                 (0, 0, 0, 0)

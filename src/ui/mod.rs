@@ -1,12 +1,11 @@
 pub mod board_renderers;
 pub mod chess_renderer;
+mod job;
 mod persistence;
 pub mod sprites_3d;
 pub mod theme;
 
 use std::collections::HashSet;
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::thread;
 
 use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
 
@@ -23,11 +22,15 @@ use crate::i18n::{Lang, UiText};
 use crate::ui::board_renderers::BoardPointerAction;
 use crate::ui::chess_renderer::{draw_piece_preview, render_chess_board, ArrowKind, ChessBoardAction, ChessRenderOptions};
 use crate::ui::sprites_3d::Sprites3D;
+use crate::ui::job::{Job, JobState};
 use crate::ui::theme::ThemeKind;
+
+/// Position, SAN and UCI move lists, and last move, as they were before a move.
+type ChessUndo = (Position, Vec<String>, Vec<String>, Option<(u8, u8)>);
 
 type SavedChessPlay = (
     Position,
-    Vec<(Position, Vec<String>, Vec<String>, Option<(u8, u8)>)>,
+    Vec<ChessUndo>,
     Vec<String>,
     Vec<String>,
     Option<(u8, u8)>,
@@ -49,7 +52,7 @@ pub struct ChessAcademyApp {
 
     // --- Chess state ---
     chess_pos: Position,
-    chess_undo: Vec<(Position, Vec<String>, Vec<String>, Option<(u8, u8)>)>,
+    chess_undo: Vec<ChessUndo>,
     chess_san_history: Vec<String>,
     chess_uci_history: Vec<String>,
     chess_selected: Option<u8>,
@@ -59,10 +62,11 @@ pub struct ChessAcademyApp {
     chess_eval_white_cp: i32,
     chess_coach_feedback: Option<CoachFeedback>,
     /// Verdict on the last move, still being worked out.
-    chess_coach_rx: Option<Receiver<CoachFeedback>>,
+    chess_coach_job: Option<Job<CoachFeedback>>,
     chess_hint_arrow: Option<(u8, u8)>,
     chess_promo_pending: Option<(u8, u8)>,
-    chess_ai_rx: Option<Receiver<Option<ChessMove>>>,
+    chess_ai_job: Option<Job<Option<ChessMove>>>,
+    chess_hint_job: Option<Job<Option<ChessMove>>>,
     chess_track: ChessTrack,
     chess_lesson_idx: usize,
     chess_lesson_step: usize,
@@ -84,6 +88,8 @@ pub struct ChessAcademyApp {
     cc_selected: Option<Hex>,
     cc_dragging: Option<Hex>,
     cc_hint: Option<CcMove>,
+    cc_ai_job: Option<Job<Option<CcMove>>>,
+    cc_hint_job: Option<Job<Option<CcMove>>>,
     cc_lesson_idx: usize,
     cc_lesson_done: bool,
     cc_msg: Option<(bool, String)>,
@@ -91,6 +97,8 @@ pub struct ChessAcademyApp {
     // --- Go 9x9 state ---
     go_board: GoBoard,
     go_hint: Option<(usize, usize)>,
+    go_ai_job: Option<Job<Option<(usize, usize)>>>,
+    go_hint_job: Option<Job<Option<(usize, usize)>>>,
     go_lesson_idx: usize,
     go_lesson_done: bool,
     go_msg: Option<(bool, String)>,
@@ -142,10 +150,11 @@ impl ChessAcademyApp {
             chess_flipped: false,
             chess_eval_white_cp: 0,
             chess_coach_feedback: None,
-            chess_coach_rx: None,
+            chess_coach_job: None,
             chess_hint_arrow: None,
             chess_promo_pending: None,
-            chess_ai_rx: None,
+            chess_ai_job: None,
+            chess_hint_job: None,
             chess_track: ChessTrack::Movements,
             chess_lesson_idx: 0,
             chess_lesson_step: 0,
@@ -165,12 +174,16 @@ impl ChessAcademyApp {
             cc_selected: None,
             cc_dragging: None,
             cc_hint: None,
+            cc_ai_job: None,
+            cc_hint_job: None,
             cc_lesson_idx: 0,
             cc_lesson_done: false,
             cc_msg: None,
 
             go_board: GoBoard::new(),
             go_hint: None,
+            go_ai_job: None,
+            go_hint_job: None,
             go_lesson_idx: 0,
             go_lesson_done: false,
             go_msg: None,
@@ -219,8 +232,13 @@ impl ChessAcademyApp {
         self.saved_go_play = Some(self.go_board.clone());
         self.saved_gm_play = Some(self.gm_board.clone());
         self.clear_active_pointers();
-        // The saved game may be waiting for the AI; its reply is requested again on return.
-        self.chess_ai_rx = None;
+        // The saved games may be waiting for the AI; its reply is requested again on return.
+        self.chess_ai_job = None;
+        self.cc_ai_job = None;
+        self.go_ai_job = None;
+        self.chess_hint_job = None;
+        self.cc_hint_job = None;
+        self.go_hint_job = None;
         self.mode = AppMode::Academy;
         match self.game {
             GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
@@ -280,10 +298,11 @@ impl ChessAcademyApp {
         self.chess_last_move = None;
         self.chess_eval_white_cp = 0;
         self.chess_coach_feedback = None;
-        self.chess_coach_rx = None;
+        self.chess_coach_job = None;
         self.chess_hint_arrow = None;
+        self.chess_hint_job = None;
         self.chess_promo_pending = None;
-        self.chess_ai_rx = None;
+        self.chess_ai_job = None;
     }
 
     fn load_chess_lesson(&mut self, idx: usize) {
@@ -300,7 +319,7 @@ impl ChessAcademyApp {
         self.chess_last_move = None;
         self.chess_hint_arrow = None;
         self.chess_promo_pending = None;
-        self.chess_ai_rx = None;
+        self.chess_ai_job = None;
         self.chess_pos = Position::from_fen(lesson.fen).unwrap_or_else(|_| Position::starting());
         self.chess_flipped = lesson.player_color == Color::Black;
         self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
@@ -329,16 +348,14 @@ impl ChessAcademyApp {
         self.chess_last_move = Some((mv.from, mv.to));
         self.chess_selected = None;
         self.chess_hint_arrow = None;
+        self.chess_hint_job = None;
         self.chess_promo_pending = None;
 
         // The coach studies the player's move on its own thread.
         self.chess_coach_feedback = None;
         let history = self.chess_uci_history.clone();
-        let (tx, rx) = channel();
-        self.chess_coach_rx = Some(rx);
-        thread::spawn(move || {
-            let _ = tx.send(coach::evaluate_player_move(&pos_before, mv, &history));
-        });
+        self.chess_coach_job =
+            Some(Job::start(move || coach::evaluate_player_move(&pos_before, mv, &history)));
         self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
 
         self.request_chess_ai_reply();
@@ -348,7 +365,7 @@ impl ChessAcademyApp {
     /// and nobody is thinking about it yet.
     fn request_chess_ai_reply(&mut self) {
         if self.mode != AppMode::PlayVsAi
-            || self.chess_ai_rx.is_some()
+            || self.chess_ai_job.is_some()
             || self.chess_pos.side_to_move != Color::Black
             || self.chess_pos.game_status() != GameStatus::Ongoing
         {
@@ -356,12 +373,7 @@ impl ChessAcademyApp {
         }
         let ai_pos = self.chess_pos.clone();
         let diff = self.difficulty;
-        let (tx, rx) = channel();
-        self.chess_ai_rx = Some(rx);
-        thread::spawn(move || {
-            let best = ai::choose_move(&ai_pos, diff);
-            let _ = tx.send(best);
-        });
+        self.chess_ai_job = Some(Job::start(move || ai::choose_move(&ai_pos, diff)));
     }
 
     fn handle_chess_academy_move(&mut self, mv: ChessMove) {
@@ -411,7 +423,8 @@ impl ChessAcademyApp {
         self.chess_uci_history = prev_uci;
         self.chess_last_move = prev_last;
         self.chess_selected = None;
-        self.chess_coach_rx = None;
+        self.chess_coach_job = None;
+        self.chess_hint_job = None;
         self.chess_hint_arrow = self
             .chess_coach_feedback
             .take()
@@ -426,40 +439,107 @@ impl ChessAcademyApp {
         if self.mode != AppMode::PlayVsAi {
             return;
         }
-        if let Some(ref rx) = self.chess_coach_rx {
-            ctx.request_repaint();
-            match rx.try_recv() {
-                Ok(feedback) => {
-                    self.chess_coach_feedback = Some(feedback);
-                    self.chess_coach_rx = None;
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => self.chess_coach_rx = None,
-            }
+        match Job::poll(&mut self.chess_coach_job) {
+            Some(JobState::Running) => ctx.request_repaint(),
+            Some(JobState::Done(feedback)) => self.chess_coach_feedback = Some(feedback),
+            Some(JobState::Failed) | None => {}
         }
     }
 
     fn poll_chess_ai(&mut self, ctx: &egui::Context) {
         self.request_chess_ai_reply();
-        if let Some(ref rx) = self.chess_ai_rx {
+        let reply = match Job::poll(&mut self.chess_ai_job) {
+            Some(JobState::Running) => {
+                ctx.request_repaint();
+                None
+            }
+            Some(JobState::Done(reply)) => reply,
+            // Any move keeps the game going.
+            Some(JobState::Failed) => self.chess_pos.generate_legal_moves().pop(),
+            None => None,
+        };
+        if let Some(mv) = reply {
+            self.chess_san_history.push(self.chess_pos.move_to_san(mv));
+            self.chess_uci_history.push(mv.to_uci());
+            self.chess_pos = self.chess_pos.make_move_unchecked(mv);
+            self.chess_last_move = Some((mv.from, mv.to));
+            self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
             ctx.request_repaint();
-            if let Ok(maybe_mv) = rx.try_recv() {
-                self.chess_ai_rx = None;
-                if let Some(mv) = maybe_mv {
-                    let san = self.chess_pos.move_to_san(mv);
-                    let uci = mv.to_uci();
-                    self.chess_san_history.push(san);
-                    self.chess_uci_history.push(uci);
-                    self.chess_pos = self.chess_pos.make_move_unchecked(mv);
-                    self.chess_last_move = Some((mv.from, mv.to));
-                    self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
+        }
+    }
+
+    /// Same as `request_chess_ai_reply`, for North in Chinese Checkers and White in Go.
+    fn request_board_ai_replies(&mut self) {
+        if self.mode != AppMode::PlayVsAi {
+            return;
+        }
+        let diff = self.difficulty;
+        if self.cc_ai_job.is_none()
+            && self.cc_board.turn == CcPlayer::North
+            && self.cc_board.status() == CcStatus::Ongoing
+        {
+            let board = self.cc_board.clone();
+            self.cc_ai_job = Some(Job::start(move || board.choose_ai_move(diff)));
+        }
+        if self.go_ai_job.is_none() && self.go_board.turn == Stone::White && !self.go_board.is_over()
+        {
+            let board = self.go_board.clone();
+            self.go_ai_job = Some(Job::start(move || board.choose_ai_move(diff)));
+        }
+    }
+
+    fn poll_board_ais(&mut self, ctx: &egui::Context) {
+        self.request_board_ai_replies();
+        match Job::poll(&mut self.cc_ai_job) {
+            Some(JobState::Running) => ctx.request_repaint(),
+            Some(JobState::Done(Some(mv))) => {
+                self.cc_board = self.cc_board.apply_move(&mv);
+                ctx.request_repaint();
+            }
+            // Any move keeps the game going.
+            Some(JobState::Failed) => {
+                if let Some(mv) = self.cc_board.choose_ai_move(Difficulty::Novice) {
+                    self.cc_board = self.cc_board.apply_move(&mv);
                 }
             }
+            Some(JobState::Done(None)) | None => {}
+        }
+        match Job::poll(&mut self.go_ai_job) {
+            Some(JobState::Running) => ctx.request_repaint(),
+            Some(JobState::Done(reply)) => {
+                let played = reply.and_then(|(r, c)| self.go_board.play(r, c).ok());
+                self.go_board = played.unwrap_or_else(|| self.go_board.pass());
+                ctx.request_repaint();
+            }
+            Some(JobState::Failed) => self.go_board = self.go_board.pass(),
+            None => {}
+        }
+    }
+
+    /// Shows the hints asked for once they are ready.
+    fn poll_hints(&mut self, ctx: &egui::Context) {
+        match Job::poll(&mut self.chess_hint_job) {
+            Some(JobState::Running) => ctx.request_repaint(),
+            Some(JobState::Done(Some(mv))) => self.chess_hint_arrow = Some((mv.from, mv.to)),
+            _ => {}
+        }
+        match Job::poll(&mut self.cc_hint_job) {
+            Some(JobState::Running) => ctx.request_repaint(),
+            Some(JobState::Done(Some(mv))) => {
+                self.cc_selected = Some(mv.from());
+                self.cc_hint = Some(mv);
+            }
+            _ => {}
+        }
+        match Job::poll(&mut self.go_hint_job) {
+            Some(JobState::Running) => ctx.request_repaint(),
+            Some(JobState::Done(point)) => self.go_hint = point,
+            _ => {}
         }
     }
 
     fn handle_chess_action(&mut self, action: ChessBoardAction) {
-        if self.chess_ai_rx.is_some() || self.chess_promo_pending.is_some() {
+        if self.chess_ai_job.is_some() || self.chess_promo_pending.is_some() {
             self.chess_dragging = None;
             return;
         }
@@ -631,7 +711,10 @@ impl ChessAcademyApp {
     }
 
     fn handle_cc_action(&mut self, action: BoardPointerAction<Hex>) {
-        if self.mode == AppMode::PlayVsAi && self.cc_board.status() != CcStatus::Ongoing {
+        if self.mode == AppMode::PlayVsAi
+            && (self.cc_board.status() != CcStatus::Ongoing || self.cc_board.turn != CcPlayer::South)
+        {
+            self.cc_selected = None;
             self.cc_dragging = None;
             return;
         }
@@ -696,11 +779,8 @@ impl ChessAcademyApp {
         self.cc_board = self.cc_board.apply_move(mv);
         self.cc_selected = None;
         self.cc_hint = None;
-        if self.cc_board.status() == CcStatus::Ongoing && self.cc_board.turn == CcPlayer::North {
-            if let Some(ai_mv) = self.cc_board.choose_ai_move(self.difficulty) {
-                self.cc_board = self.cc_board.apply_move(&ai_mv);
-            }
-        }
+        self.cc_hint_job = None;
+        self.request_board_ai_replies();
         true
     }
 
@@ -715,7 +795,9 @@ impl ChessAcademyApp {
     }
 
     fn handle_go_click(&mut self, rc: (usize, usize)) {
-        if self.mode == AppMode::PlayVsAi && self.go_board.is_over() {
+        if self.mode == AppMode::PlayVsAi
+            && (self.go_board.is_over() || self.go_board.turn != Stone::Black)
+        {
             return;
         }
         if self.mode == AppMode::Academy && self.go_lesson_done {
@@ -742,16 +824,9 @@ impl ChessAcademyApp {
             Ok(next) => {
                 self.go_board = next;
                 self.go_hint = None;
+                self.go_hint_job = None;
                 self.go_msg = None;
-                if !self.go_board.is_over() && self.go_board.turn == Stone::White {
-                    if let Some((ar, ac)) = self.go_board.choose_ai_move(self.difficulty) {
-                        if let Ok(after_ai) = self.go_board.play(ar, ac) {
-                            self.go_board = after_ai;
-                        }
-                    } else {
-                        self.go_board = self.go_board.pass();
-                    }
-                }
+                self.request_board_ai_replies();
             }
             Err(err) => {
                 self.go_msg = Some((false, err.get(self.lang).to_string()));
@@ -821,6 +896,8 @@ impl eframe::App for ChessAcademyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chess_ai(ctx);
         self.poll_chess_coach(ctx);
+        self.poll_board_ais(ctx);
+        self.poll_hints(ctx);
         if self.sprites.is_none() {
             self.sprites = Some(Sprites3D::bake(ctx));
         }
@@ -1015,7 +1092,7 @@ impl eframe::App for ChessAcademyApp {
                                 arrows: &arrows,
                                 show_safe_dots: self.show_safe_dots,
                                 eval_white_cp: self.chess_eval_white_cp,
-                                interactive: self.chess_ai_rx.is_none(),
+                                interactive: self.chess_ai_job.is_none(),
                                 palette,
                             },
                         );
@@ -1146,7 +1223,7 @@ impl ChessAcademyApp {
         // Status banner.
         let status_text = match self.chess_pos.game_status() {
             GameStatus::Ongoing => {
-                if self.chess_ai_rx.is_some() {
+                if self.chess_ai_job.is_some() {
                     UiText::LABEL_AI_THINKING.get(self.lang).to_string()
                 } else {
                     let turn = match self.chess_pos.side_to_move {
@@ -1190,13 +1267,12 @@ impl ChessAcademyApp {
 
         // Action buttons.
         ui.horizontal_wrapped(|ui| {
-            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() && self.chess_ai_rx.is_none() {
-                let res = ai::analyze_position(&self.chess_pos, 3, 250);
-                if let Some(bm) = res.best_move {
-                    self.chess_hint_arrow = Some((bm.from, bm.to));
-                }
+            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() && self.chess_ai_job.is_none() {
+                let pos = self.chess_pos.clone();
+                self.chess_hint_job =
+                    Some(Job::start(move || ai::analyze_position(&pos, 3, 250).best_move));
             }
-            if ui.button(UiText::BTN_UNDO.get(self.lang)).clicked() && self.chess_ai_rx.is_none() {
+            if ui.button(UiText::BTN_UNDO.get(self.lang)).clicked() && self.chess_ai_job.is_none() {
                 self.undo_chess_move();
             }
             if ui.button(UiText::BTN_FLIP.get(self.lang)).clicked() {
@@ -1247,7 +1323,7 @@ impl ChessAcademyApp {
                 };
                 ui.label(RichText::new(fb.quality.label(self.lang)).strong().color(badge_col));
                 ui.label(RichText::new(fb.message(self.lang)).size(13.0));
-            } else if self.chess_coach_rx.is_some() {
+            } else if self.chess_coach_job.is_some() {
                 ui.label(RichText::new(UiText::COACH_THINKING.get(self.lang)).size(13.0).color(palette.muted));
             } else {
                 ui.label(RichText::new(UiText::WELCOME_CHESS.get(self.lang)).size(13.0));
@@ -1535,15 +1611,18 @@ impl ChessAcademyApp {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
-                if let Some(hm) = self.cc_board.best_hint() {
-                    self.cc_selected = Some(hm.from());
-                    self.cc_hint = Some(hm);
+                let my_turn = self.cc_board.turn == CcPlayer::South;
+                if my_turn && self.cc_board.status() == CcStatus::Ongoing {
+                    let board = self.cc_board.clone();
+                    self.cc_hint_job = Some(Job::start(move || board.best_hint()));
                 }
             }
             if ui.button(UiText::BTN_NEW_GAME.get(self.lang)).clicked() {
                 self.cc_board = CcBoard::new();
                 self.cc_selected = None;
                 self.cc_hint = None;
+                self.cc_ai_job = None;
+                self.cc_hint_job = None;
             }
         });
         ui.add_space(8.0);
@@ -1620,24 +1699,23 @@ impl ChessAcademyApp {
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button(UiText::BTN_PASS.get(self.lang)).clicked() && !self.go_board.is_over() {
+            let my_turn = !self.go_board.is_over() && self.go_board.turn == Stone::Black;
+            if ui.button(UiText::BTN_PASS.get(self.lang)).clicked() && my_turn {
                 self.go_board = self.go_board.pass();
-                if !self.go_board.is_over() && self.go_board.turn == Stone::White {
-                    if let Some((ar, ac)) = self.go_board.choose_ai_move(self.difficulty) {
-                        if let Ok(after_ai) = self.go_board.play(ar, ac) {
-                            self.go_board = after_ai;
-                        }
-                    } else {
-                        self.go_board = self.go_board.pass();
-                    }
-                }
+                self.go_hint = None;
+                self.go_hint_job = None;
+                self.request_board_ai_replies();
             }
-            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() {
-                self.go_hint = self.go_board.choose_ai_move(Difficulty::Master);
+            if ui.button(UiText::BTN_HINT.get(self.lang)).clicked() && my_turn {
+                let board = self.go_board.clone();
+                self.go_hint_job =
+                    Some(Job::start(move || board.choose_ai_move(Difficulty::Master)));
             }
             if ui.button(UiText::BTN_NEW_GAME.get(self.lang)).clicked() {
                 self.go_board = GoBoard::new();
                 self.go_hint = None;
+                self.go_ai_job = None;
+                self.go_hint_job = None;
                 self.go_msg = None;
             }
         });
@@ -1742,6 +1820,7 @@ fn card_frame(palette: theme::Palette) -> egui::Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::thread;
 
     fn play(app: &mut ChessAcademyApp, uci: &str) {
         let mv = app.chess_pos.find_legal_move_uci(uci).expect("legal move");
@@ -1765,7 +1844,7 @@ mod tests {
             play(&mut app, "e2e4");
             app.game = other_game;
             app.enter_academy_mode();
-            assert!(app.chess_ai_rx.is_none());
+            assert!(app.chess_ai_job.is_none());
             app.enter_play_mode();
             wait_for_ai(&mut app);
             assert_eq!(app.chess_uci_history.len(), 2);
@@ -1780,7 +1859,50 @@ mod tests {
         let black_lesson = all_lessons().iter().position(|l| l.player_color == Color::Black).unwrap();
         app.load_chess_lesson(black_lesson);
         app.poll_chess_ai(&egui::Context::default());
-        assert!(app.chess_ai_rx.is_none());
+        assert!(app.chess_ai_job.is_none());
+    }
+
+    #[test]
+    fn chinese_checkers_and_go_are_answered_in_the_background() {
+        let ctx = egui::Context::default();
+        let mut app = ChessAcademyApp::new();
+        app.difficulty = Difficulty::Tactical;
+        let mv = app.cc_board.choose_ai_move(Difficulty::Novice).unwrap();
+        assert!(app.try_cc_move(mv.from(), mv.to()));
+        app.handle_go_click((4, 4));
+        // It is the AI's turn: clicks must not play for it.
+        app.handle_go_click((0, 0));
+        assert!(app.go_board.cells[0][0].is_none());
+        assert!(app.cc_ai_job.is_some() && app.go_ai_job.is_some());
+
+        // Leaving for a lesson drops both replies; coming back asks for them again.
+        app.enter_academy_mode();
+        app.poll_board_ais(&ctx);
+        assert!(app.cc_ai_job.is_none() && app.go_ai_job.is_none());
+        app.enter_play_mode();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.cc_board.turn == CcPlayer::North || app.go_board.turn == Stone::White {
+            assert!(std::time::Instant::now() < deadline, "an AI never moved");
+            app.poll_board_ais(&ctx);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(app.go_board.cells.iter().flatten().flatten().count(), 2);
+    }
+
+    #[test]
+    fn a_crashed_ai_thread_does_not_block_the_games() {
+        let ctx = egui::Context::default();
+        let mut app = ChessAcademyApp::new();
+        play(&mut app, "e2e4");
+        app.handle_go_click((4, 4));
+        app.chess_ai_job = Some(Job::start(|| panic!("simulated crash")));
+        app.go_ai_job = Some(Job::start(|| panic!("simulated crash")));
+        wait_for_ai(&mut app);
+        assert_eq!(app.chess_uci_history.len(), 2);
+        while app.go_board.turn == Stone::White {
+            app.poll_board_ais(&ctx);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -1798,7 +1920,7 @@ mod tests {
             app.poll_chess_coach(&ctx);
             thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(app.chess_coach_rx.is_none());
+        assert!(app.chess_coach_job.is_none());
 
         // Taking an error back points at the better move, on the board it was meant for.
         app.new_chess_game();
@@ -1818,6 +1940,6 @@ mod tests {
         app.new_chess_game();
         play(&mut app, "a2a4");
         app.new_chess_game();
-        assert!(app.chess_coach_rx.is_none());
+        assert!(app.chess_coach_job.is_none());
     }
 }

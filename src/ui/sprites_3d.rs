@@ -718,7 +718,7 @@ pub fn render_checker_rgba(piece: CheckersPiece, size: usize) -> Vec<u8> {
                 let cx = nx / 0.44;
                 let cy = ny / 0.44;
                 let in_band = cy > 0.18 && cy < 0.46 && cx.abs() < 0.72;
-                let in_body = cy >= -0.05 && cy <= 0.24 && cx.abs() < 0.68;
+                let in_body = (-0.05..=0.24).contains(&cy) && cx.abs() < 0.68;
                 let sp_l = (cx + 0.52).abs() < (0.24 - (cy + 0.05) * 0.35).max(0.0) && cy > -0.45 && cy < 0.05;
                 let sp_m = cx.abs() < (0.26 - (cy + 0.05) * 0.35).max(0.0) && cy > -0.58 && cy < 0.05;
                 let sp_r = (cx - 0.52).abs() < (0.24 - (cy + 0.05) * 0.35).max(0.0) && cy > -0.45 && cy < 0.05;

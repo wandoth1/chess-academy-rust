@@ -10,6 +10,9 @@ use crate::util::Rng;
 pub const GO_SIZE: usize = 9;
 pub const GO_KOMI: f32 = 5.5;
 
+/// Row and column.
+type Point = (usize, usize);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Stone {
     Black, // Human (plays first)
@@ -94,11 +97,7 @@ impl GoBoard {
     }
 
     /// Flood-fills the connected group containing `(r, c)` and returns `(stones, liberties)`.
-    pub fn group_and_liberties(
-        &self,
-        r: usize,
-        c: usize,
-    ) -> (Vec<(usize, usize)>, HashSet<(usize, usize)>) {
+    pub fn group_and_liberties(&self, r: usize, c: usize) -> (Vec<Point>, HashSet<Point>) {
         let Some(color) = self.cells[r][c] else {
             return (Vec::new(), HashSet::new());
         };
@@ -263,6 +262,13 @@ impl GoBoard {
     /// Novice and Club use the one-move heuristic below (Novice often picks another move at random);
     /// Tactical and Master also play each promising move out many times at random.
     pub fn choose_ai_move(&self, difficulty: Difficulty) -> Option<(usize, usize)> {
+        // The opponent passed and we are ahead: passing too ends the game with a win.
+        let score = self.score();
+        let white_ahead = score.white_total() > score.black_total();
+        if self.consecutive_passes == 1 && white_ahead == (self.turn == Stone::White) {
+            return None;
+        }
+
         let mut moves = self.ranked_moves();
         moves.retain(|&(_, score)| score >= -100);
         let best = moves.first()?.0;
@@ -277,12 +283,6 @@ impl GoBoard {
             Difficulty::Master => 60,
         };
 
-        // The opponent passed and we are ahead: passing too ends the game with a win.
-        let score = self.score();
-        let white_ahead = score.white_total() > score.black_total();
-        if self.consecutive_passes == 1 && white_ahead == (self.turn == Stone::White) {
-            return None;
-        }
         // Moves are ranked by the heuristic, so on equal results the more sensible one stays first.
         let mut chosen = (best, 0);
         for &(point, _) in moves.iter().take(30) {

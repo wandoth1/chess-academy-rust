@@ -10,15 +10,6 @@ pub enum Lang {
 impl Lang {
     pub const ALL: [Lang; 4] = [Lang::En, Lang::Es, Lang::Ja, Lang::Zh];
 
-    pub fn code(self) -> &'static str {
-        match self {
-            Lang::En => "EN",
-            Lang::Es => "ES",
-            Lang::Ja => "JA",
-            Lang::Zh => "ZH",
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Lang::En => "English",
@@ -131,12 +122,6 @@ impl UiText {
         "Siguiente lección",
         "次のレッスン",
         "下一课"
-    );
-    pub const BTN_RESET_PROGRESS: LocalizedText = ltext!(
-        "Reset",
-        "Reiniciar",
-        "リセット",
-        "重置"
     );
 
     pub const LABEL_LIVE_COACH: LocalizedText = ltext!(

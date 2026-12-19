@@ -47,7 +47,7 @@ fn sq(name: &str) -> u8 {
 }
 
 fn is_dark(square: u8) -> bool {
-    (sq_file(square) + sq_rank(square)) % 2 == 0
+    (sq_file(square) + sq_rank(square)).is_multiple_of(2)
 }
 
 /// Whether the piece standing on `from` attacks `to`.

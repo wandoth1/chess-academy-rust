@@ -10,6 +10,9 @@ use super::board::{sq_file, sq_index, sq_rank, ChessMove, Color, PieceKind, Posi
 /// Slightly under a pawn.
 pub const WORTH_TELLING: i32 = 80;
 
+/// Positions examined before giving up on proving a tactic. An unproven tactic is not reported.
+const PROOF_BUDGET: u32 = 20_000;
+
 /// A piece standing on a square.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placed {
@@ -117,17 +120,22 @@ fn material(pos: &Position, color: Color) -> i32 {
 
 /// Material balance for the side to move once nobody has a capture left worth making. Catches
 /// the piece the opponent takes in return somewhere else on the board.
-fn settled_material(pos: &Position, mut alpha: i32, beta: i32) -> i32 {
+/// Meaningless once `budget` reaches zero.
+fn settled_material(pos: &Position, mut alpha: i32, beta: i32, budget: &mut u32) -> i32 {
+    *budget = budget.saturating_sub(1);
     let stand = material(pos, pos.side_to_move);
-    if stand >= beta {
+    if stand >= beta || *budget == 0 {
         return stand;
     }
     alpha = alpha.max(stand);
     let mut captures = pos.generate_legal_moves();
-    captures.retain(|m| captured_piece(pos, *m).is_some() || m.promotion.is_some());
+    captures.retain(|m| match m.promotion {
+        Some(kind) => kind == PieceKind::Queen,
+        None => captured_piece(pos, *m).is_some(),
+    });
     captures.sort_by_key(|m| -captured_value(pos, *m));
     for mv in captures {
-        let score = -settled_material(&pos.make_move_unchecked(mv), -beta, -alpha);
+        let score = -settled_material(&pos.make_move_unchecked(mv), -beta, -alpha, budget);
         if score >= beta {
             return score;
         }
@@ -137,15 +145,16 @@ fn settled_material(pos: &Position, mut alpha: i32, beta: i32) -> i32 {
 }
 
 /// Whether every answer in `after` leaves the other side a continuation that keeps at least
-/// `target` in material.
+/// `target` in material. `false` too if that takes more than `PROOF_BUDGET` to find out.
 fn forces_material(after: &Position, target: i32) -> bool {
+    let mut budget = PROOF_BUDGET;
     after.generate_legal_moves().into_iter().all(|answer| {
         let answered = after.make_move_unchecked(answer);
         let mut follows = answered.generate_legal_moves();
         follows.sort_by_key(|m| -captured_value(&answered, *m));
         follows.into_iter().any(|follow| {
             let next = answered.make_move_unchecked(follow);
-            -settled_material(&next, -target, 1 - target) >= target
+            -settled_material(&next, -target, 1 - target, &mut budget) >= target && budget > 0
         })
     })
 }
@@ -196,7 +205,9 @@ pub fn find_tactic(pos: &Position, mv: ChessMove) -> Option<Tactic> {
     let by = placed(&after, mv.to)?;
     if follow.from == mv.to {
         let targets = threatened_by(&after, mv.to);
-        if targets.contains(&victim) {
+        // Two pawns hit at once are no double attack worth the name.
+        let only_pawns = targets.iter().all(|t| t.kind == PieceKind::Pawn);
+        if targets.contains(&victim) && !only_pawns {
             if let Some(&other) = targets.iter().find(|t| **t != victim) {
                 let pair = if other.kind.value_cp() >= victim.kind.value_cp() {
                     [other, victim]
