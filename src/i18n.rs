@@ -252,10 +252,10 @@ impl UiText {
     );
 
     pub const WELCOME_CHESS: LocalizedText = ltext!(
-        "Welcome! Click any piece to see its legal moves. Green dots are safe squares; red dots are attacked.",
-        "¡Bienvenido! Haz clic en cualquier pieza para ver sus movimientos legales. Verde = segura; rojo = atacada.",
-        "ようこそ！駒をクリックすると合法手を表示します。緑は安全、赤は攻撃されているマスです。",
-        "欢迎！点击任意棋子查看合法走法。绿点表示安全格，红点表示受攻击格。"
+        "Welcome! Drag and drop or click any piece with your mouse to move. Green dots are safe squares; red dots are attacked.",
+        "¡Bienvenido! Arrastra y suelta o haz clic en cualquier pieza con el ratón para mover. Verde = segura; rojo = atacada.",
+        "ようこそ！マウスで駒をドラッグ＆ドロップまたはクリックして動かせます。緑は安全、赤は攻撃されているマスです。",
+        "欢迎！用鼠标拖拽或点击任意棋子即可走棋。绿点表示安全格，红点表示受攻击格。"
     );
 
     pub const LESSON_COMPLETE: LocalizedText = ltext!(

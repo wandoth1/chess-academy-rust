@@ -18,8 +18,20 @@ use crate::games::go::{go_lessons, GoBoard, Stone};
 use crate::games::gomoku::{gomoku_lessons, GomokuBoard, GomokuStatus, GomokuStone};
 use crate::games::{AppMode, Difficulty, GameKind};
 use crate::i18n::{Lang, UiText};
-use crate::ui::chess_renderer::{render_chess_board, ArrowKind, ChessRenderOptions};
+use crate::ui::board_renderers::BoardPointerAction;
+use crate::ui::chess_renderer::{render_chess_board, ArrowKind, ChessBoardAction, ChessRenderOptions};
 use crate::ui::theme::ThemeKind;
+
+type SavedChessPlay = (
+    Position,
+    Vec<(Position, Vec<String>, Vec<String>, Option<(u8, u8)>)>,
+    Vec<String>,
+    Vec<String>,
+    Option<(u8, u8)>,
+    bool,
+    i32,
+    Option<CoachFeedback>,
+);
 
 pub struct ChessAcademyApp {
     lang: Lang,
@@ -36,6 +48,7 @@ pub struct ChessAcademyApp {
     chess_san_history: Vec<String>,
     chess_uci_history: Vec<String>,
     chess_selected: Option<u8>,
+    chess_dragging: Option<u8>,
     chess_last_move: Option<(u8, u8)>,
     chess_flipped: bool,
     chess_eval_white_cp: i32,
@@ -53,6 +66,7 @@ pub struct ChessAcademyApp {
     // --- Checkers state ---
     chk_board: CheckersBoard,
     chk_selected: Option<(usize, usize)>,
+    chk_dragging: Option<(usize, usize)>,
     chk_hint: Option<CheckersMove>,
     chk_lesson_idx: usize,
     chk_lesson_done: bool,
@@ -61,6 +75,7 @@ pub struct ChessAcademyApp {
     // --- Chinese Checkers state ---
     cc_board: CcBoard,
     cc_selected: Option<Hex>,
+    cc_dragging: Option<Hex>,
     cc_hint: Option<CcMove>,
     cc_lesson_idx: usize,
     cc_lesson_done: bool,
@@ -79,6 +94,13 @@ pub struct ChessAcademyApp {
     gm_lesson_idx: usize,
     gm_lesson_done: bool,
     gm_msg: Option<(bool, String)>,
+
+    // Saved Play-vs-AI snapshots when switching into Academy mode.
+    saved_chess_play: Option<SavedChessPlay>,
+    saved_chk_play: Option<CheckersBoard>,
+    saved_cc_play: Option<CcBoard>,
+    saved_go_play: Option<GoBoard>,
+    saved_gm_play: Option<GomokuBoard>,
 
     // Completed lesson IDs across all games.
     completed_lessons: HashSet<&'static str>,
@@ -106,6 +128,7 @@ impl ChessAcademyApp {
             chess_san_history: Vec::new(),
             chess_uci_history: Vec::new(),
             chess_selected: None,
+            chess_dragging: None,
             chess_last_move: None,
             chess_flipped: false,
             chess_eval_white_cp: 0,
@@ -122,6 +145,7 @@ impl ChessAcademyApp {
 
             chk_board: CheckersBoard::new(),
             chk_selected: None,
+            chk_dragging: None,
             chk_hint: None,
             chk_lesson_idx: 0,
             chk_lesson_done: false,
@@ -129,6 +153,7 @@ impl ChessAcademyApp {
 
             cc_board: CcBoard::new(),
             cc_selected: None,
+            cc_dragging: None,
             cc_hint: None,
             cc_lesson_idx: 0,
             cc_lesson_done: false,
@@ -146,8 +171,88 @@ impl ChessAcademyApp {
             gm_lesson_done: false,
             gm_msg: None,
 
+            saved_chess_play: None,
+            saved_chk_play: None,
+            saved_cc_play: None,
+            saved_go_play: None,
+            saved_gm_play: None,
+
             completed_lessons: HashSet::new(),
         }
+    }
+
+    fn clear_active_pointers(&mut self) {
+        self.chess_selected = None;
+        self.chess_dragging = None;
+        self.chk_selected = None;
+        self.chk_dragging = None;
+        self.cc_selected = None;
+        self.cc_dragging = None;
+    }
+
+    fn enter_academy_mode(&mut self) {
+        if self.mode == AppMode::Academy {
+            return;
+        }
+        self.saved_chess_play = Some((
+            self.chess_pos.clone(),
+            self.chess_undo.clone(),
+            self.chess_san_history.clone(),
+            self.chess_uci_history.clone(),
+            self.chess_last_move,
+            self.chess_flipped,
+            self.chess_eval_white_cp,
+            self.chess_coach_feedback.clone(),
+        ));
+        self.saved_chk_play = Some(self.chk_board.clone());
+        self.saved_cc_play = Some(self.cc_board.clone());
+        self.saved_go_play = Some(self.go_board.clone());
+        self.saved_gm_play = Some(self.gm_board.clone());
+        self.clear_active_pointers();
+        self.mode = AppMode::Academy;
+        match self.game {
+            GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
+            GameKind::Checkers => self.load_checkers_lesson(self.chk_lesson_idx),
+            GameKind::ChineseCheckers => self.load_cc_lesson(self.cc_lesson_idx),
+            GameKind::Go => self.load_go_lesson(self.go_lesson_idx),
+            GameKind::Gomoku => self.load_gomoku_lesson(self.gm_lesson_idx),
+        }
+    }
+
+    fn enter_play_mode(&mut self) {
+        if self.mode == AppMode::PlayVsAi {
+            return;
+        }
+        if let Some((pos, undo, san, uci, last, flipped, eval_cp, fb)) = self.saved_chess_play.take() {
+            self.chess_pos = pos;
+            self.chess_undo = undo;
+            self.chess_san_history = san;
+            self.chess_uci_history = uci;
+            self.chess_last_move = last;
+            self.chess_flipped = flipped;
+            self.chess_eval_white_cp = eval_cp;
+            self.chess_coach_feedback = fb;
+        }
+        if let Some(b) = self.saved_chk_play.take() {
+            self.chk_board = b;
+        }
+        if let Some(b) = self.saved_cc_play.take() {
+            self.cc_board = b;
+        }
+        if let Some(b) = self.saved_go_play.take() {
+            self.go_board = b;
+        }
+        if let Some(b) = self.saved_gm_play.take() {
+            self.gm_board = b;
+        }
+        self.chess_hint_arrow = None;
+        self.chk_hint = None;
+        self.cc_hint = None;
+        self.go_hint = None;
+        self.gm_hint = None;
+        self.chess_promo_pending = None;
+        self.clear_active_pointers();
+        self.mode = AppMode::PlayVsAi;
     }
 
     // -------------------------------------------------------------------------
@@ -159,6 +264,7 @@ impl ChessAcademyApp {
         self.chess_san_history.clear();
         self.chess_uci_history.clear();
         self.chess_selected = None;
+        self.chess_dragging = None;
         self.chess_last_move = None;
         self.chess_eval_white_cp = 0;
         self.chess_coach_feedback = None;
@@ -288,43 +394,75 @@ impl ChessAcademyApp {
         }
     }
 
-    fn handle_chess_click(&mut self, sq: u8) {
+    fn handle_chess_action(&mut self, action: ChessBoardAction) {
         if self.chess_ai_rx.is_some() || self.chess_promo_pending.is_some() {
+            self.chess_dragging = None;
             return;
         }
         if self.mode == AppMode::PlayVsAi && self.chess_pos.game_status() != GameStatus::Ongoing {
+            self.chess_dragging = None;
             return;
         }
         if self.mode == AppMode::Academy && self.chess_lesson_done {
+            self.chess_dragging = None;
             return;
         }
 
-        if let Some(from) = self.chess_selected {
-            let matching: Vec<ChessMove> = self
-                .chess_pos
-                .generate_legal_moves()
-                .into_iter()
-                .filter(|m| m.from == from && m.to == sq)
-                .collect();
-
-            if !matching.is_empty() {
-                if matching.len() > 1 && matching[0].promotion.is_some() {
-                    self.chess_promo_pending = Some((from, sq));
-                    return;
+        match action {
+            ChessBoardAction::None => {}
+            ChessBoardAction::Cancel => {
+                self.chess_selected = None;
+                self.chess_dragging = None;
+            }
+            ChessBoardAction::Press(sq) => {
+                // If clicking a legal target of an already-selected piece, move immediately.
+                if let Some(from) = self.chess_selected {
+                    if self.try_chess_move(from, sq) {
+                        self.chess_dragging = None;
+                        return;
+                    }
                 }
-                self.apply_chess_player_move(matching[0]);
-                return;
+                // Otherwise select & start dragging an own piece.
+                if let Some(p) = self.chess_pos.piece_at(sq) {
+                    if p.color == self.chess_pos.side_to_move {
+                        self.chess_selected = Some(sq);
+                        self.chess_dragging = Some(sq);
+                        return;
+                    }
+                }
+                self.chess_selected = None;
+                self.chess_dragging = None;
+            }
+            ChessBoardAction::Release(maybe_to) => {
+                if let Some(from) = self.chess_dragging.take() {
+                    if let Some(to) = maybe_to {
+                        if to != from {
+                            self.try_chess_move(from, to);
+                        }
+                    }
+                    // If dropped on the same square or illegal square, keep selected for click-to-move!
+                }
             }
         }
+    }
 
-        // Select a piece of the side to move.
-        if let Some(p) = self.chess_pos.piece_at(sq) {
-            if p.color == self.chess_pos.side_to_move {
-                self.chess_selected = Some(sq);
-                return;
-            }
+    fn try_chess_move(&mut self, from: u8, to: u8) -> bool {
+        let matching: Vec<ChessMove> = self
+            .chess_pos
+            .generate_legal_moves()
+            .into_iter()
+            .filter(|m| m.from == from && m.to == to)
+            .collect();
+
+        if matching.is_empty() {
+            return false;
         }
-        self.chess_selected = None;
+        if matching.len() > 1 && matching[0].promotion.is_some() {
+            self.chess_promo_pending = Some((from, to));
+            return true;
+        }
+        self.apply_chess_player_move(matching[0]);
+        true
     }
 
     // -------------------------------------------------------------------------
@@ -341,51 +479,80 @@ impl ChessAcademyApp {
         self.chk_msg = None;
     }
 
-    fn handle_checkers_click(&mut self, sq: (usize, usize)) {
+    fn handle_checkers_action(&mut self, action: BoardPointerAction<(usize, usize)>) {
         if self.mode == AppMode::PlayVsAi && self.chk_board.status() != CheckersStatus::Ongoing {
+            self.chk_dragging = None;
             return;
         }
         if self.mode == AppMode::Academy && self.chk_lesson_done {
+            self.chk_dragging = None;
             return;
         }
 
         let legal = self.chk_board.legal_moves();
-        if let Some(from) = self.chk_selected {
-            if let Some(mv) = legal.iter().find(|m| m.from() == from && m.to() == sq) {
-                if self.mode == AppMode::Academy {
-                    let lesson = &checkers_lessons()[self.chk_lesson_idx];
-                    if mv.from() == lesson.expected_from && mv.to() == lesson.expected_to {
-                        self.chk_board = self.chk_board.apply_move(mv);
-                        self.chk_lesson_done = true;
-                        self.completed_lessons.insert(lesson.id);
-                        self.chk_msg = Some((true, UiText::LESSON_COMPLETE.get(self.lang).to_string()));
-                    } else {
-                        self.chk_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
-                    }
-                    self.chk_selected = None;
-                    self.chk_hint = None;
-                    return;
-                }
-
-                self.chk_board = self.chk_board.apply_move(mv);
+        match action {
+            BoardPointerAction::None => {}
+            BoardPointerAction::Cancel => {
                 self.chk_selected = None;
-                self.chk_hint = None;
-                if self.chk_board.status() == CheckersStatus::Ongoing && self.chk_board.turn == CheckersColor::Cream {
-                    if let Some(ai_mv) = self.chk_board.choose_ai_move(self.difficulty) {
-                        self.chk_board = self.chk_board.apply_move(&ai_mv);
+                self.chk_dragging = None;
+            }
+            BoardPointerAction::Press(sq) => {
+                if let Some(from) = self.chk_selected {
+                    if self.try_checkers_move(from, sq, &legal) {
+                        self.chk_dragging = None;
+                        return;
                     }
                 }
-                return;
+                if let Some(p) = self.chk_board.cells[sq.0][sq.1] {
+                    if p.color == self.chk_board.turn && legal.iter().any(|m| m.from() == sq) {
+                        self.chk_selected = Some(sq);
+                        self.chk_dragging = Some(sq);
+                        return;
+                    }
+                }
+                self.chk_selected = None;
+                self.chk_dragging = None;
             }
+            BoardPointerAction::Release(maybe_to) => {
+                if let Some(from) = self.chk_dragging.take() {
+                    if let Some(to) = maybe_to {
+                        if to != from {
+                            self.try_checkers_move(from, to, &legal);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn try_checkers_move(&mut self, from: (usize, usize), to: (usize, usize), legal: &[CheckersMove]) -> bool {
+        let Some(mv) = legal.iter().find(|m| m.from() == from && m.to() == to) else {
+            return false;
+        };
+        if self.mode == AppMode::Academy {
+            let lesson = &checkers_lessons()[self.chk_lesson_idx];
+            if mv.from() == lesson.expected_from && mv.to() == lesson.expected_to {
+                self.chk_board = self.chk_board.apply_move(mv);
+                self.chk_lesson_done = true;
+                self.completed_lessons.insert(lesson.id);
+                self.chk_msg = Some((true, UiText::LESSON_COMPLETE.get(self.lang).to_string()));
+            } else {
+                self.chk_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
+            }
+            self.chk_selected = None;
+            self.chk_hint = None;
+            return true;
         }
 
-        if let Some(p) = self.chk_board.cells[sq.0][sq.1] {
-            if p.color == self.chk_board.turn && legal.iter().any(|m| m.from() == sq) {
-                self.chk_selected = Some(sq);
-                return;
+        self.chk_board = self.chk_board.apply_move(mv);
+        self.chk_selected = None;
+        self.chk_hint = None;
+        if self.chk_board.status() == CheckersStatus::Ongoing && self.chk_board.turn == CheckersColor::Cream {
+            if let Some(ai_mv) = self.chk_board.choose_ai_move(self.difficulty) {
+                self.chk_board = self.chk_board.apply_move(&ai_mv);
             }
         }
-        self.chk_selected = None;
+        true
     }
 
     fn load_cc_lesson(&mut self, idx: usize) {
@@ -399,49 +566,78 @@ impl ChessAcademyApp {
         self.cc_msg = None;
     }
 
-    fn handle_cc_click(&mut self, h: Hex) {
+    fn handle_cc_action(&mut self, action: BoardPointerAction<Hex>) {
         if self.mode == AppMode::PlayVsAi && self.cc_board.status() != CcStatus::Ongoing {
+            self.cc_dragging = None;
             return;
         }
         if self.mode == AppMode::Academy && self.cc_lesson_done {
+            self.cc_dragging = None;
             return;
         }
 
-        if let Some(from) = self.cc_selected {
-            let moves = self.cc_board.legal_moves_from(from);
-            if let Some(mv) = moves.iter().find(|m| m.to() == h) {
-                if self.mode == AppMode::Academy {
-                    let lesson = &cc_lessons()[self.cc_lesson_idx];
-                    if mv.from() == lesson.expected_from && mv.to() == lesson.expected_to {
-                        self.cc_board = self.cc_board.apply_move(mv);
-                        self.cc_lesson_done = true;
-                        self.completed_lessons.insert(lesson.id);
-                        self.cc_msg = Some((true, UiText::LESSON_COMPLETE.get(self.lang).to_string()));
-                    } else {
-                        self.cc_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
-                    }
-                    self.cc_selected = None;
-                    self.cc_hint = None;
-                    return;
-                }
-
-                self.cc_board = self.cc_board.apply_move(mv);
+        match action {
+            BoardPointerAction::None => {}
+            BoardPointerAction::Cancel => {
                 self.cc_selected = None;
-                self.cc_hint = None;
-                if self.cc_board.status() == CcStatus::Ongoing && self.cc_board.turn == CcPlayer::North {
-                    if let Some(ai_mv) = self.cc_board.choose_ai_move(self.difficulty) {
-                        self.cc_board = self.cc_board.apply_move(&ai_mv);
+                self.cc_dragging = None;
+            }
+            BoardPointerAction::Press(h) => {
+                if let Some(from) = self.cc_selected {
+                    if self.try_cc_move(from, h) {
+                        self.cc_dragging = None;
+                        return;
                     }
                 }
-                return;
+                if self.cc_board.marbles.get(&h) == Some(&self.cc_board.turn) {
+                    self.cc_selected = Some(h);
+                    self.cc_dragging = Some(h);
+                } else {
+                    self.cc_selected = None;
+                    self.cc_dragging = None;
+                }
+            }
+            BoardPointerAction::Release(maybe_to) => {
+                if let Some(from) = self.cc_dragging.take() {
+                    if let Some(to) = maybe_to {
+                        if to != from {
+                            self.try_cc_move(from, to);
+                        }
+                    }
+                }
             }
         }
+    }
 
-        if self.cc_board.marbles.get(&h) == Some(&self.cc_board.turn) {
-            self.cc_selected = Some(h);
-        } else {
+    fn try_cc_move(&mut self, from: Hex, to: Hex) -> bool {
+        let moves = self.cc_board.legal_moves_from(from);
+        let Some(mv) = moves.iter().find(|m| m.to() == to) else {
+            return false;
+        };
+        if self.mode == AppMode::Academy {
+            let lesson = &cc_lessons()[self.cc_lesson_idx];
+            if mv.from() == lesson.expected_from && mv.to() == lesson.expected_to {
+                self.cc_board = self.cc_board.apply_move(mv);
+                self.cc_lesson_done = true;
+                self.completed_lessons.insert(lesson.id);
+                self.cc_msg = Some((true, UiText::LESSON_COMPLETE.get(self.lang).to_string()));
+            } else {
+                self.cc_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
+            }
             self.cc_selected = None;
+            self.cc_hint = None;
+            return true;
         }
+
+        self.cc_board = self.cc_board.apply_move(mv);
+        self.cc_selected = None;
+        self.cc_hint = None;
+        if self.cc_board.status() == CcStatus::Ongoing && self.cc_board.turn == CcPlayer::North {
+            if let Some(ai_mv) = self.cc_board.choose_ai_move(self.difficulty) {
+                self.cc_board = self.cc_board.apply_move(&ai_mv);
+            }
+        }
+        true
     }
 
     fn load_go_lesson(&mut self, idx: usize) {
@@ -590,6 +786,7 @@ impl eframe::App for ChessAcademyApp {
                         let active = self.game == kind;
                         if ui.selectable_label(active, kind.label(self.lang)).clicked() {
                             self.game = kind;
+                            self.clear_active_pointers();
                             if self.mode == AppMode::Academy {
                                 match kind {
                                     GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
@@ -608,20 +805,13 @@ impl eframe::App for ChessAcademyApp {
                         .selectable_label(self.mode == AppMode::PlayVsAi, UiText::MODE_PLAY.get(self.lang))
                         .clicked()
                     {
-                        self.mode = AppMode::PlayVsAi;
+                        self.enter_play_mode();
                     }
                     if ui
                         .selectable_label(self.mode == AppMode::Academy, UiText::MODE_ACADEMY.get(self.lang))
                         .clicked()
                     {
-                        self.mode = AppMode::Academy;
-                        match self.game {
-                            GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
-                            GameKind::Checkers => self.load_checkers_lesson(self.chk_lesson_idx),
-                            GameKind::ChineseCheckers => self.load_cc_lesson(self.cc_lesson_idx),
-                            GameKind::Go => self.load_go_lesson(self.go_lesson_idx),
-                            GameKind::Gomoku => self.load_gomoku_lesson(self.gm_lesson_idx),
-                        }
+                        self.enter_academy_mode();
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -723,12 +913,13 @@ impl eframe::App for ChessAcademyApp {
                             }
                         }
 
-                        let clicked = render_chess_board(
+                        let action = render_chess_board(
                             ui,
                             &ChessRenderOptions {
                                 pos: &self.chess_pos,
                                 flipped: self.chess_flipped,
                                 selected_sq: self.chess_selected,
+                                dragging_sq: self.chess_dragging,
                                 legal_targets: &legal_targets,
                                 last_move: self.chess_last_move,
                                 hanging_squares: &hanging,
@@ -739,9 +930,7 @@ impl eframe::App for ChessAcademyApp {
                                 palette,
                             },
                         );
-                        if let Some(sq) = clicked {
-                            self.handle_chess_click(sq);
-                        }
+                        self.handle_chess_action(action);
 
                         // Promotion picker modal.
                         if let Some((from, to)) = self.chess_promo_pending {
@@ -776,32 +965,32 @@ impl eframe::App for ChessAcademyApp {
                     }
                     GameKind::Checkers => {
                         let legal = self.chk_board.legal_moves();
-                        if let Some(sq) = board_renderers::render_checkers_board(
+                        let action = board_renderers::render_checkers_board(
                             ui,
                             &self.chk_board,
                             self.chk_selected,
+                            self.chk_dragging,
                             &legal,
                             self.chk_hint.as_ref(),
                             palette,
-                        ) {
-                            self.handle_checkers_click(sq);
-                        }
+                        );
+                        self.handle_checkers_action(action);
                     }
                     GameKind::ChineseCheckers => {
                         let legal_from = self
                             .cc_selected
                             .map(|h| self.cc_board.legal_moves_from(h))
                             .unwrap_or_default();
-                        if let Some(h) = board_renderers::render_chinese_checkers_board(
+                        let action = board_renderers::render_chinese_checkers_board(
                             ui,
                             &self.cc_board,
                             self.cc_selected,
+                            self.cc_dragging,
                             &legal_from,
                             self.cc_hint.as_ref(),
                             palette,
-                        ) {
-                            self.handle_cc_click(h);
-                        }
+                        );
+                        self.handle_cc_action(action);
                     }
                     GameKind::Go => {
                         if let Some(rc) = board_renderers::render_go_board(

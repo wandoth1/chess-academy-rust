@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
 use crate::games::chess::ai;
 use crate::games::chess::board::{sq_file, sq_index, sq_rank, ChessMove, Color, Piece, PieceKind, Position};
@@ -11,10 +11,19 @@ pub enum ArrowKind {
     AcademyGuide,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChessBoardAction {
+    None,
+    Press(u8),
+    Release(Option<u8>),
+    Cancel,
+}
+
 pub struct ChessRenderOptions<'a> {
     pub pos: &'a Position,
     pub flipped: bool,
     pub selected_sq: Option<u8>,
+    pub dragging_sq: Option<u8>,
     pub legal_targets: &'a [ChessMove],
     pub last_move: Option<(u8, u8)>,
     pub hanging_squares: &'a [u8],
@@ -25,8 +34,9 @@ pub struct ChessRenderOptions<'a> {
     pub palette: Palette,
 }
 
-/// Renders the Chess board with an evaluation bar beside it and returns the clicked square (0..63), if any.
-pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Option<u8> {
+/// Renders the Chess board with an evaluation bar beside it, supporting both
+/// drag-and-drop and click-to-move with cursor feedback.
+pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> ChessBoardAction {
     let available = ui.available_size();
     let eval_bar_w = 28.0;
     let gap = 10.0;
@@ -39,7 +49,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Optio
     let start_pad_x = ((available.x - total_w) * 0.5).max(0.0);
     let start_pad_y = ((available.y - total_h) * 0.5).max(0.0);
 
-    let (outer_rect, response) = ui.allocate_exact_size(available, Sense::click());
+    let (outer_rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer_rect);
 
     let bar_rect = Rect::from_min_size(
@@ -57,7 +67,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Optio
     let frame_rect = board_rect.expand(8.0);
     painter.rect_filled(frame_rect.translate(Vec2::new(0.0, 3.0)), 8.0, Color32::from_black_alpha(70));
     painter.rect_filled(frame_rect, 8.0, opts.palette.board_frame);
-    painter.rect_stroke(frame_rect, 8.0, Stroke::new(1.5, opts.palette.border));
+    painter.rect_stroke(frame_rect, 8.0, Stroke::new(1.5_f32, opts.palette.border));
 
     let sq_size = board_side / 8.0;
 
@@ -71,6 +81,20 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Optio
             Vec2::splat(sq_size),
         )
     };
+
+    let pos_to_sq = |pos: Pos2| -> Option<u8> {
+        if !board_rect.contains(pos) {
+            return None;
+        }
+        let col = ((pos.x - board_rect.left()) / sq_size).floor().clamp(0.0, 7.0) as u8;
+        let row = ((pos.y - board_rect.top()) / sq_size).floor().clamp(0.0, 7.0) as u8;
+        let file = if opts.flipped { 7 - col } else { col };
+        let rank = if opts.flipped { row } else { 7 - row };
+        Some(sq_index(file, rank))
+    };
+
+    let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
+    let hover_sq = pointer_pos.and_then(pos_to_sq);
 
     let check_king_sq = if opts.pos.is_in_check(opts.pos.side_to_move) {
         opts.pos.king_square(opts.pos.side_to_move)
@@ -107,8 +131,18 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Optio
                 painter.rect_stroke(
                     rect.shrink(3.0),
                     4.0,
-                    Stroke::new(3.0, Color32::from_rgba_unmultiplied(245, 130, 32, 220)),
+                    Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(245, 130, 32, 220)),
                 );
+            }
+
+            // Subtle hover border for clear mouse targeting.
+            if opts.interactive && hover_sq == Some(sq) {
+                let hover_color = if opts.dragging_sq.is_some() {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 190)
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+                };
+                painter.rect_stroke(rect.shrink(2.0), 3.0, Stroke::new(2.5_f32, hover_color));
             }
 
             // Rank & file coordinates inside border squares.
@@ -140,8 +174,11 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Optio
         }
     }
 
-    // Draw pieces (custom crisp vector Staunton silhouettes).
+    // Draw pieces (custom crisp vector Staunton silhouettes), skipping the piece currently being dragged.
     for sq in 0..64u8 {
+        if opts.dragging_sq == Some(sq) {
+            continue;
+        }
         if let Some(piece) = opts.pos.piece_at(sq) {
             draw_chess_piece(&painter, sq_to_rect(sq), piece);
         }
@@ -171,7 +208,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Optio
             };
 
             if is_capture {
-                painter.circle_stroke(rect.center(), sq_size * 0.42, Stroke::new(4.0, dot_color));
+                painter.circle_stroke(rect.center(), sq_size * 0.42, Stroke::new(4.0_f32, dot_color));
             } else {
                 painter.circle_filled(rect.center(), sq_size * 0.16, dot_color);
             }
@@ -188,20 +225,61 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Optio
         draw_arrow(&painter, sq_to_rect(from).center(), sq_to_rect(to).center(), sq_size * 0.14, color);
     }
 
-    // Hit-test clicks.
-    if opts.interactive && response.clicked() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            if board_rect.contains(pos) {
-                let col = ((pos.x - board_rect.left()) / sq_size).floor().clamp(0.0, 7.0) as u8;
-                let row = ((pos.y - board_rect.top()) / sq_size).floor().clamp(0.0, 7.0) as u8;
-                let file = if opts.flipped { 7 - col } else { col };
-                let rank = if opts.flipped { row } else { 7 - row };
-                return Some(sq_index(file, rank));
+    // Draw dragged piece floating smoothly under the mouse cursor on top of everything.
+    if let (Some(drag_sq), Some(p)) = (opts.dragging_sq, pointer_pos) {
+        if let Some(piece) = opts.pos.piece_at(drag_sq) {
+            let drag_rect = Rect::from_center_size(p, Vec2::splat(sq_size * 1.12));
+            draw_chess_piece(&painter, drag_rect, piece);
+        }
+    }
+
+    // Update mouse cursor icon for tactile feedback.
+    if opts.interactive {
+        if opts.dragging_sq.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        } else if let Some(hsq) = hover_sq {
+            let is_legal_target = opts.selected_sq.is_some()
+                && opts.legal_targets.iter().any(|m| m.to == hsq);
+            let is_own_piece = opts
+                .pos
+                .piece_at(hsq)
+                .is_some_and(|p| p.color == opts.pos.side_to_move);
+            if is_legal_target {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            } else if is_own_piece {
+                ui.ctx().set_cursor_icon(CursorIcon::Grab);
             }
         }
     }
 
-    None
+    // Handle press / release / right-click cancel for both drag-and-drop and click-to-move.
+    if opts.interactive {
+        let (primary_pressed, primary_released, secondary_pressed) = ui.input(|i| {
+            (
+                i.pointer.primary_pressed(),
+                i.pointer.primary_released(),
+                i.pointer.secondary_pressed(),
+            )
+        });
+        if secondary_pressed && (response.hovered() || opts.dragging_sq.is_some()) {
+            return ChessBoardAction::Cancel;
+        }
+        if primary_released && opts.dragging_sq.is_some() {
+            let release_sq = ui
+                .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+                .and_then(pos_to_sq);
+            return ChessBoardAction::Release(release_sq);
+        }
+        if primary_pressed {
+            if let Some(pos) = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos())) {
+                if let Some(sq) = pos_to_sq(pos) {
+                    return ChessBoardAction::Press(sq);
+                }
+            }
+        }
+    }
+
+    ChessBoardAction::None
 }
 
 fn draw_eval_bar(painter: &Painter, rect: Rect, eval_white_cp: i32, flipped: bool, palette: Palette) {
