@@ -4,6 +4,7 @@ use crate::games::checkers::{CheckersBoard, CheckersMove};
 use crate::games::chinese_checkers::{all_holes, hex_to_xy, is_north_home, is_south_home, CcBoard, CcMove, Hex};
 use crate::games::go::{GoBoard, Stone, GO_SIZE};
 use crate::games::gomoku::{GomokuBoard, GomokuStatus, GomokuStone, GOMOKU_SIZE};
+use crate::ui::chess_renderer::pressed_on;
 use crate::ui::sprites_3d::Sprites3D;
 use crate::ui::theme::Palette;
 
@@ -63,7 +64,7 @@ pub fn render_checkers_board(
     palette: Palette,
 ) -> BoardPointerAction<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 36.0).min(available.y - 46.0).clamp(280.0, 660.0);
+    let side = (available.x - 44.0).min(available.y - 64.0).max(240.0);
     let (outer, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
@@ -81,7 +82,7 @@ pub fn render_checkers_board(
     };
 
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
-    let hover_rc = pointer_pos.and_then(pos_to_rc);
+    let hover_rc = pointer_pos.filter(|_| response.contains_pointer()).and_then(pos_to_rc);
 
     let mandatory_from: Vec<(usize, usize)> = legal_moves
         .iter()
@@ -190,10 +191,11 @@ pub fn render_checkers_board(
     if primary_released && dragging.is_some() {
         let rel = ui
             .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+            .filter(|_| response.contains_pointer())
             .and_then(pos_to_rc);
         return BoardPointerAction::Release(rel);
     }
-    if primary_pressed {
+    if primary_pressed && pressed_on(&response) {
         if let Some(pos) = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos())) {
             if let Some(rc) = pos_to_rc(pos) {
                 return BoardPointerAction::Press(rc);
@@ -217,7 +219,7 @@ pub fn render_chinese_checkers_board(
     palette: Palette,
 ) -> BoardPointerAction<Hex> {
     let available = ui.available_size();
-    let side = (available.x - 24.0).min(available.y - 34.0).clamp(300.0, 680.0);
+    let side = (available.x - 24.0).min(available.y - 34.0).max(240.0);
     let (outer, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
@@ -236,7 +238,7 @@ pub fn render_chinese_checkers_board(
     painter.circle_filled(center, side * 0.455, palette.wood_board);
     painter.circle_stroke(center, side * 0.455, Stroke::new(1.5_f32, palette.accent.linear_multiply(0.5)));
 
-    let hole_r = (scale * 0.56).clamp(5.0, 14.0);
+    let hole_r = scale * 0.56;
     let holes = all_holes();
 
     let pos_to_hex = |pos: Pos2| -> Option<Hex> {
@@ -251,7 +253,7 @@ pub fn render_chinese_checkers_board(
     };
 
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
-    let hover_hex = pointer_pos.and_then(pos_to_hex);
+    let hover_hex = pointer_pos.filter(|_| response.contains_pointer()).and_then(pos_to_hex);
 
     if let Some(hm) = hint_move {
         for pair in hm.path.windows(2) {
@@ -333,10 +335,11 @@ pub fn render_chinese_checkers_board(
     if primary_released && dragging.is_some() {
         let rel = ui
             .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+            .filter(|_| response.contains_pointer())
             .and_then(pos_to_hex);
         return BoardPointerAction::Release(rel);
     }
-    if primary_pressed {
+    if primary_pressed && pressed_on(&response) {
         if let Some(pos) = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos())) {
             if let Some(h) = pos_to_hex(pos) {
                 return BoardPointerAction::Press(h);
@@ -358,8 +361,8 @@ pub fn render_go_board(
     palette: Palette,
 ) -> Option<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 36.0).min(available.y - 46.0).clamp(280.0, 650.0);
-    let (outer, _response) = ui.allocate_exact_size(available, Sense::click_and_drag());
+    let side = (available.x - 36.0).min(available.y - 60.0).max(240.0);
+    let (outer, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
     let board_rect = Rect::from_center_size(outer.center() - Vec2::new(0.0, 6.0), Vec2::splat(side));
@@ -437,7 +440,7 @@ pub fn render_go_board(
     }
 
     // Translucent 3D ghost preview stone.
-    if let Some((hr, hc)) = ui.input(|i| i.pointer.hover_pos()).and_then(pos_to_rc) {
+    if let Some((hr, hc)) = response.hover_pos().and_then(pos_to_rc) {
         if board.cells[hr][hc].is_none() && board.ko_point != Some((hr, hc)) && !board.is_over() {
             let rect = Rect::from_center_size(inter(hr, hc), Vec2::splat(step * 1.02));
             painter.image(
@@ -464,7 +467,7 @@ pub fn render_go_board(
         );
     }
 
-    if ui.input(|i| i.pointer.primary_pressed()) {
+    if ui.input(|i| i.pointer.primary_pressed()) && pressed_on(&response) {
         if let Some(pos) = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos())) {
             return pos_to_rc(pos);
         }
@@ -484,8 +487,8 @@ pub fn render_gomoku_board(
     palette: Palette,
 ) -> Option<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 36.0).min(available.y - 46.0).clamp(300.0, 660.0);
-    let (outer, _response) = ui.allocate_exact_size(available, Sense::click_and_drag());
+    let side = (available.x - 36.0).min(available.y - 60.0).max(240.0);
+    let (outer, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
     let board_rect = Rect::from_center_size(outer.center() - Vec2::new(0.0, 6.0), Vec2::splat(side));
@@ -550,7 +553,7 @@ pub fn render_gomoku_board(
     }
 
     if matches!(board.status(), GomokuStatus::Ongoing) {
-        if let Some((hr, hc)) = ui.input(|i| i.pointer.hover_pos()).and_then(pos_to_rc) {
+        if let Some((hr, hc)) = response.hover_pos().and_then(pos_to_rc) {
             if board.cells[hr][hc].is_none() {
                 let mapped = match board.turn {
                     GomokuStone::Black => Stone::Black,
@@ -579,7 +582,7 @@ pub fn render_gomoku_board(
         painter.circle_stroke(inter(hr, hc), step * 0.42, Stroke::new(3.2_f32, Color32::from_rgb(245, 196, 56)));
     }
 
-    if ui.input(|i| i.pointer.primary_pressed()) {
+    if ui.input(|i| i.pointer.primary_pressed()) && pressed_on(&response) {
         if let Some(pos) = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos())) {
             return pos_to_rc(pos);
         }

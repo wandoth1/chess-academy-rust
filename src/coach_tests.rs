@@ -2,10 +2,10 @@
 //! full of errors where every statement is verified by code that shares nothing with the coach.
 
 use crate::games::chess::ai;
-use crate::games::chess::board::{parse_sq, ChessMove, Color, PieceKind, Position};
-use crate::games::chess::coach::{evaluate_player_move, CoachFeedback, MoveQuality};
+use crate::games::chess::board::{parse_sq, sq_index, ChessMove, Color, PieceKind, Position};
+use crate::games::chess::coach::{evaluate_player_move, why_it_fails, CoachFeedback, MoveQuality};
 use crate::games::chess::reasons::{Blame, Reason};
-use crate::games::chess::tactics::{Placed, Tactic};
+use crate::games::chess::tactics::{can_be_captured, find_tactic, Placed, Tactic};
 use crate::i18n::Lang;
 
 fn grade(fen: &str, uci: &str) -> CoachFeedback {
@@ -169,6 +169,19 @@ fn legal_captures(pos: &Position, sq: u8) -> Vec<ChessMove> {
     pos.generate_legal_moves().into_iter().filter(|m| m.to == sq).collect()
 }
 
+fn gain(pos: &Position, mv: ChessMove) -> i32 {
+    let taken = if mv.is_en_passant { 100 } else { pos.piece_at(mv.to).map_or(0, |p| p.kind.value_cp()) };
+    taken + mv.promotion.map_or(0, |k| k.value_cp() - 100)
+}
+
+/// What `mv` wins if both sides then take on its square whenever it suits them, trying every
+/// order of capture.
+fn exchange(pos: &Position, mv: ChessMove) -> i32 {
+    let next = pos.make_move_unchecked(mv);
+    let answers = legal_captures(&next, mv.to).into_iter().map(|m| exchange(&next, m));
+    gain(pos, mv) - answers.max().unwrap_or(0).max(0)
+}
+
 /// `tactic` is what `mv` does in `pos`. Panics with the reason if any part of it is false.
 fn check_tactic(pos: &Position, mv: ChessMove, tactic: Tactic) {
     let after = pos.make_move_unchecked(mv);
@@ -183,6 +196,7 @@ fn check_tactic(pos: &Position, mv: ChessMove, tactic: Tactic) {
             theirs(victim, pos);
             assert_eq!(by.sq, mv.from);
             assert_eq!(defended, !legal_captures(&after, mv.to).is_empty());
+            assert!(exchange(pos, mv) >= 80, "the capture wins nothing");
         }
         Tactic::Fork { by, targets } => {
             assert_eq!(by.sq, mv.to);
@@ -197,6 +211,14 @@ fn check_tactic(pos: &Position, mv: ChessMove, tactic: Tactic) {
             let mut without = after.clone();
             without.board[victim.sq as usize] = None;
             assert!(without.is_in_check(me.opposite()), "not pinned to its king");
+            // "It cannot leave the line of its king": squares it can go to are on that line.
+            let king = after.king_square(me.opposite()).unwrap();
+            let line = |s: u8| (s % 8) as i32 - (king % 8) as i32;
+            let rise = |s: u8| (s / 8) as i32 - (king / 8) as i32;
+            for m in after.generate_legal_moves().iter().filter(|m| m.from == victim.sq) {
+                let cross = line(m.to) * rise(victim.sq) - rise(m.to) * line(victim.sq);
+                assert_eq!(cross, 0, "{} leaves the line", m.to_uci());
+            }
         }
         Tactic::Skewer { front, behind } => {
             theirs(front, &after);
@@ -246,6 +268,7 @@ fn check_feedback(pos: &Position, mv: ChessMove, fb: &CoachFeedback) {
                 .expect("the capture is illegal");
             let taken = after.make_move_unchecked(capture);
             assert_eq!(*defended, !legal_captures(&taken, capture.to).is_empty());
+            assert!(exchange(&after, capture) - gain(pos, mv) >= 80, "nothing is lost on balance");
             match blame {
                 Blame::Moved => assert_eq!(victim.sq, mv.to),
                 Blame::BadTrade { won } => {
@@ -414,4 +437,51 @@ fn coach_survey() {
     for u in &unsound {
         println!("{u}");
     }
+}
+
+#[test]
+fn a_pinned_piece_is_not_called_motionless() {
+    // The queen is pinned on the third rank, but can move along it, even taking the pinner.
+    let pos = Position::from_fen("8/p2r1k2/1p1r1p2/5P2/6P1/2P1Q1K1/PP6/8 b - - 3 44").unwrap();
+    let tactic = find_tactic(&pos, pos.find_legal_move_uci("d6d3").unwrap()).unwrap();
+    assert!(matches!(tactic, Tactic::Pin { .. }), "{tactic:?}");
+    let san = "Rd3".to_string();
+    for reason in [
+        Reason::Plays(tactic),
+        Reason::Allows { san: san.clone(), tactic },
+        Reason::Missed { san, tactic },
+    ] {
+        for (lang, forbidden) in [
+            (Lang::En, &["stuck", "freezes", "winning pin"][..]),
+            (Lang::Es, &["inmóvil", "inmoviliza", "ganadora"][..]),
+            (Lang::Ja, &["動けない", "動けなく", "動けません", "決定的"][..]),
+            (Lang::Zh, &["制胜", "无法移动"][..]),
+        ] {
+            let text = reason.text(lang);
+            assert!(!text.contains("E3"), "{text}");
+            let text = text.to_lowercase();
+            assert!(forbidden.iter().all(|w| !text.contains(w)), "{text}");
+        }
+    }
+}
+
+#[test]
+fn a_promotion_counts_as_material_won() {
+    // Taking the rook and promoting gives up a pawn for a rook, even if the new queen falls.
+    let pos = Position::from_fen("1kr4r/pP1q1pn1/8/6p1/8/5PPp/P6P/3Q1R1K w - - 0 32").unwrap();
+    let mv = pos.find_legal_move_uci("b7c8q").unwrap();
+    let reason = why_it_fails(&pos, mv);
+    assert!(!matches!(reason, Some(Reason::Loses { .. })), "{}", reason.unwrap().text(Lang::Es));
+}
+
+#[test]
+fn a_pawn_that_can_be_taken_in_passing_is_not_safe() {
+    let pos = Position::from_fen("8/8/8/8/3p4/8/4P3/1K5k w - - 0 1").unwrap();
+    let after = |uci: &str| pos.make_move_unchecked(pos.find_legal_move_uci(uci).unwrap());
+    assert!(can_be_captured(&after("e2e4"), sq_index(4, 3)));
+    assert!(can_be_captured(&after("e2e3"), sq_index(4, 2)));
+    // A pinned attacker is no danger.
+    let pos = Position::from_fen("3k4/3n4/8/8/8/8/4N3/K2R4 w - - 0 1").unwrap();
+    let next = pos.make_move_unchecked(pos.find_legal_move_uci("a1a2").unwrap());
+    assert!(!can_be_captured(&next, sq_index(3, 0)));
 }

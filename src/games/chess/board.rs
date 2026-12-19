@@ -373,8 +373,26 @@ impl Position {
         self.board.hash(&mut hasher);
         self.side_to_move.hash(&mut hasher);
         self.castling.hash(&mut hasher);
-        self.en_passant.hash(&mut hasher);
+        self.en_passant.filter(|_| self.can_take_in_passing()).hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// Whether an en passant capture is legal. The square behind a pawn that has just advanced
+    /// two is always noted, but it only makes the position different if someone can use it.
+    fn can_take_in_passing(&self) -> bool {
+        let Some(to) = self.en_passant else {
+            return false;
+        };
+        let me = self.side_to_move;
+        let rank = if me == Color::White { 4 } else { 3 };
+        let file = sq_file(to);
+        [file.checked_sub(1), Some(file + 1).filter(|f| *f < 8)].into_iter().flatten().any(|f| {
+            let from = sq_index(f, rank);
+            let capture =
+                ChessMove { from, to, promotion: None, is_en_passant: true, is_castle: false };
+            self.piece_at(from) == Some(Piece::new(me, PieceKind::Pawn))
+                && !self.make_move_unchecked(capture).is_in_check(me)
+        })
     }
 
     #[inline]
@@ -904,23 +922,21 @@ impl Position {
         GameStatus::Ongoing
     }
 
+    /// Whether the pieces left could not give mate even with the opponent's help: a lone minor
+    /// piece, or any number of bishops that all stand on squares of the same color.
     pub fn is_insufficient_material(&self) -> bool {
-        let mut white_minor = 0;
-        let mut black_minor = 0;
-        for p in self.board.iter().flatten() {
-            match p.kind {
-                PieceKind::Pawn | PieceKind::Rook | PieceKind::Queen => return false,
-                PieceKind::Bishop | PieceKind::Knight => {
-                    if p.color == Color::White {
-                        white_minor += 1;
-                    } else {
-                        black_minor += 1;
-                    }
-                }
-                PieceKind::King => {}
+        let mut knights = 0;
+        let mut bishops = [0, 0]; // By the color of their square.
+        for sq in 0..64u8 {
+            match self.piece_at(sq).map(|p| p.kind) {
+                None | Some(PieceKind::King) => {}
+                Some(PieceKind::Knight) => knights += 1,
+                Some(PieceKind::Bishop) => bishops[usize::from((sq_file(sq) + sq_rank(sq)) % 2)] += 1,
+                Some(PieceKind::Pawn | PieceKind::Rook | PieceKind::Queen) => return false,
             }
         }
-        white_minor <= 1 && black_minor <= 1
+        let one_color_only = bishops.contains(&0);
+        one_color_only && (knights == 0 || (knights == 1 && bishops == [0, 0]))
     }
 
     /// Formats a legal move in Standard Algebraic Notation (SAN), e.g., `Nf3`, `exd5`, `O-O`, `Qh7#`.

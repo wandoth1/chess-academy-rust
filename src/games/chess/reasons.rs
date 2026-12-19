@@ -155,7 +155,10 @@ fn es_it(p: Placed) -> &'static str {
     }
 }
 
-fn capitalized(s: &str) -> String {
+fn capitalized(s: &str, lang: Lang) -> String {
+    if matches!(lang, Lang::Ja | Lang::Zh) {
+        return s.to_string(); // It may start with a square, as in "e4の".
+    }
     let mut chars = s.chars();
     match chars.next() {
         Some(c) => c.to_uppercase().chain(chars).collect(),
@@ -182,7 +185,7 @@ impl Reason {
             Reason::Missed { san, tactic } => missed(&localize_san(san, lang), *tactic, lang),
             Reason::Plays(tactic) => plays(*tactic, lang),
         };
-        capitalized(&text)
+        capitalized(&text, lang)
     }
 }
 
@@ -319,15 +322,15 @@ fn allows(san: &str, tactic: Tactic, lang: Lang) -> String {
             let v = mine(victim);
             match lang {
                 Lang::En => format!(
-                    "This allows a pin: after {san}, {v} is stuck in front of your king and is lost."
+                    "This allows a pin: after {san}, {v} cannot leave the line of your king, and you lose material."
                 ),
                 Lang::Es => format!(
-                    "Permites una clavada: con {san}, {v} queda inmóvil delante de tu rey y se pierde."
+                    "Permites una clavada: con {san}, {v} no puede salir de la línea de tu rey y pierdes material."
                 ),
                 Lang::Ja => format!(
-                    "ピンを許します。{san} で{v}はキングの前から動けなくなり、取られます。"
+                    "ピンを許します。{san} で{v}はキングとの直線上から離れられなくなり、駒損になります。"
                 ),
-                Lang::Zh => format!("你让对方有了牵制：{san}之后，{v}被钉在王前，最终会丢掉。"),
+                Lang::Zh => format!("你让对方有了牵制：{san}之后，{v}不能离开与王相连的直线，你会失子。"),
             }
         }
         Tactic::Skewer { front, behind } => {
@@ -420,14 +423,18 @@ fn missed(san: &str, tactic: Tactic, lang: Lang) -> String {
         Tactic::Pin { victim } => {
             let v = theirs(victim);
             match lang {
-                Lang::En => format!("You had a pin: {san} freezes {v} in front of its king and wins it."),
-                Lang::Es => format!(
-                    "Tenías una clavada: {san} inmoviliza {} delante de su rey y {} gana.",
-                    es_to(&v),
-                    es_it(victim)
+                Lang::En => format!(
+                    "You had a pin: after {san}, {v} cannot leave the line of its king, and you win material."
                 ),
-                Lang::Ja => format!("{san} で{v}をピンすれば、動けないまま取れました。"),
-                Lang::Zh => format!("你本有牵制：{san}把{v}钉在王前，然后吃掉它。"),
+                Lang::Es => format!(
+                    "Tenías una clavada: con {san}, {v} no puede salir de la línea de su rey y ganas material."
+                ),
+                Lang::Ja => format!(
+                    "{san} のピンがありました。{v}はキングとの直線上から離れられず、駒得できます。"
+                ),
+                Lang::Zh => {
+                    format!("你本有牵制：{san}之后，{v}不能离开与王相连的直线，你能得子。")
+                }
             }
         }
         Tactic::Skewer { front, behind } => {
@@ -490,7 +497,7 @@ fn plays(tactic: Tactic, lang: Lang) -> String {
             }
         }
         Tactic::Fork { by, targets } => {
-            let by = capitalized(&name(by, Player, lang));
+            let by = capitalized(&name(by, Player, lang), lang);
             let [a, b] = targets.map(theirs);
             match lang {
                 Lang::En => format!("Double attack! {by} hits {a} and {b} at once."),
@@ -502,12 +509,18 @@ fn plays(tactic: Tactic, lang: Lang) -> String {
             }
         }
         Tactic::Pin { victim } => {
-            let v = capitalized(&theirs(victim));
+            let v = capitalized(&theirs(victim), lang);
             match lang {
-                Lang::En => format!("A winning pin! {v} is stuck in front of its king."),
-                Lang::Es => format!("¡Clavada ganadora! {v} no puede apartarse de delante de su rey."),
-                Lang::Ja => format!("決定的なピン！{v}はキングの前から動けません。"),
-                Lang::Zh => format!("制胜的牵制！{v}无法离开王前。"),
+                Lang::En => {
+                    format!("Pin! {v} cannot leave the line of its king, and you win material.")
+                }
+                Lang::Es => format!(
+                    "¡Clavada! {v} no puede salir de la línea de su rey y ganas material."
+                ),
+                Lang::Ja => {
+                    format!("ピン！{v}はキングとの直線上から離れられず、駒得できます。")
+                }
+                Lang::Zh => format!("牵制！{v}不能离开与王相连的直线，你能得子。"),
             }
         }
         Tactic::Skewer { front, behind } => {

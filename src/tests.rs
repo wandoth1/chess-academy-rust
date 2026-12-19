@@ -474,3 +474,80 @@ fn go_ai_accepts_a_won_game() {
         assert_eq!(won.choose_ai_move(level), None, "{level:?} kept playing");
     }
 }
+
+#[test]
+fn chess_perft_reference_positions() {
+    // https://www.chessprogramming.org/Perft_Results
+    for (fen, depth, nodes) in [
+        ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 3, 97_862),
+        ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 4, 43_238),
+        ("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 3, 9_467),
+        ("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 3, 62_379),
+        ("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 3, 89_890),
+    ] {
+        assert_eq!(Position::from_fen(fen).unwrap().perft(depth), nodes, "{fen}");
+    }
+}
+
+#[test]
+fn chess_is_only_a_dead_draw_when_nobody_can_mate() {
+    for (fen, dead) in [
+        ("k1B5/n1K5/8/8/8/8/8/8 w - - 0 1", false), // Bb7 is mate
+        ("7k/8/8/8/8/2N5/8/K4n2 w - - 0 1", false),
+        ("7k/8/8/8/8/2N5/1N6/K7 w - - 0 1", false),
+        ("7k/8/8/8/8/3BB3/8/K7 w - - 0 1", false), // one on each color
+        ("7k/8/8/8/8/4B3/8/K1B5 w - - 0 55", true), // both on dark squares
+        ("5b1k/8/8/8/8/4B3/8/K7 w - - 0 1", true),
+        ("7k/8/8/8/8/4B3/8/K7 w - - 0 1", true),
+        ("7k/8/8/8/8/4N3/8/K7 w - - 0 1", true),
+        ("7k/8/8/8/8/8/8/K7 w - - 0 1", true),
+        ("7k/7p/8/8/8/8/8/K7 w - - 0 1", false),
+    ] {
+        let status = Position::from_fen(fen).unwrap().game_status();
+        assert_eq!(status == GameStatus::DrawInsufficientMaterial, dead, "{fen}");
+    }
+}
+
+#[test]
+fn chess_mate_comes_before_the_fifty_move_draw() {
+    let pos = Position::from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 99 51").unwrap();
+    let res = ai::analyze_position(&pos, 3, 1_000);
+    assert_eq!(res.best_move.unwrap().to_uci(), "d1d8");
+    assert_eq!(ai::mate_in(res.score_cp), Some(1));
+}
+
+#[test]
+fn chess_repetition_ignores_an_impossible_en_passant() {
+    let play = |fen: &str, moves: &str| {
+        let mut pos = Position::from_fen(fen).unwrap();
+        for uci in moves.split(' ') {
+            assert_eq!(pos.game_status(), GameStatus::Ongoing, "{fen} before {uci}");
+            pos = pos.make_move_unchecked(pos.find_legal_move_uci(uci).unwrap());
+        }
+        pos.game_status()
+    };
+    let shuffle = "g8f6 g1f3 f6g8 f3g1 g8f6 g1f3 f6g8 f3g1";
+    assert_eq!(play(STARTING_FEN, &format!("e2e4 {shuffle}")), GameStatus::DrawRepetition);
+    // Here Black could take in passing the first time: that position was a different one.
+    let pawn_on_d4 = "rnbqkbnr/ppp1pppp/8/8/3p4/8/PPPPPPPP/RNBQKBNR w KQkq - 0 3";
+    assert_eq!(play(pawn_on_d4, &format!("e2e4 {shuffle}")), GameStatus::Ongoing);
+    // And here it could not, as the pawn is pinned to its king.
+    let pinned = "3k2n1/8/8/8/3p4/8/4P3/3RK1N1 w - - 0 1";
+    assert_eq!(play(pinned, &format!("e2e4 {shuffle}")), GameStatus::DrawRepetition);
+}
+
+/// `cargo test --release perft_deep -- --ignored`
+#[test]
+#[ignore]
+fn chess_perft_deep() {
+    for (fen, depth, nodes) in [
+        (STARTING_FEN, 5, 4_865_609),
+        ("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 4, 4_085_603),
+        ("8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 5, 674_624),
+        ("r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 4, 422_333),
+        ("rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 4, 2_103_487),
+        ("r4rk1/1pp1qppp/p1np1n2/2b1p1B1/2B1P1b1/P1NP1N2/1PP1QPPP/R4RK1 w - - 0 10", 4, 3_894_594),
+    ] {
+        assert_eq!(Position::from_fen(fen).unwrap().perft(depth), nodes, "{fen}");
+    }
+}

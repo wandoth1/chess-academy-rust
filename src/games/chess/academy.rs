@@ -416,7 +416,7 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             LessonStep {
                 expected_uci: "g1f3",
                 auto_reply_uci: Some("b8c6"),
-                explanation: ltext!("2. Nf3 develops actively and forces Black to defend e5.", "2. Cf3 desarrolla con iniciativa obligando a defender e5.", "2. Nf3 で黒にe5の守りを強制します。", "2. Nf3 迫使黑方防守e5。"),
+                explanation: ltext!("2. Nf3 develops a piece and attacks the e5 pawn. Black chooses to defend it with Nc6.", "2. Cf3 desarrolla una pieza y ataca el peón de e5. Las negras eligen defenderlo con Cc6.", "2. Nf3 は駒を展開しながらe5のポーンを狙います。黒はNc6で守ることを選びました。", "2. Nf3 出子并攻击e5兵。黑方选择用Nc6保护它。"),
                 hint: ltext!("Play Nf3 (g1 to f3).", "Juega Cf3 (g1 a f3).", "g1のナイトをf3へ。", "跳马 g1-f3。"),
             },
             LessonStep {
@@ -426,7 +426,7 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
                     "3. Bb5! The Ruy Lopez. You keep maximum flexibility while threatening Bxc6 later.",
                     "3. Ab5! La Ruy López. Mantienes máxima presión y preparas el enroque.",
                     "3. Bb5! ルイ・ロペス成立。c6のナイトへ鋭い圧力をかけています。",
-                    "3. Bb5! 西班牙开局成立，持续牵制并压迫c6马。"
+                    "3. Bb5! 西班牙开局成立，向保护e5兵的c6马施压。"
                 ),
                 hint: ltext!("Put the bishop on b5 to attack the c6 knight.", "Coloca el alfil en b5 atacando el caballo de c6.", "ビショップをb5へ出しc6のナイトを狙います。", "出象到b5格压迫c6马。"),
             },
@@ -622,7 +622,7 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "Punish the trapped Black king hiding behind its own three pawns with a rook checkmate on the back rank.",
             "Castiga al rey negro atrapado tras sus propios tres peones con un mate de torre en la octava fila.",
             "自分のポーンに塞がれた黒玉を、最奥列のルークで仕留めましょう！",
-            "黑王被己方三兵困住，用双车协同在底线完成闷杀！"
+            "黑王被己方三兵困住，用车在底线完成闷杀！"
         ),
         principle: ltext!(
             "Always remember to give your king an escape square ('luft') in the endgame so you don't fall victim to back-rank mate.",
@@ -898,10 +898,10 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "用象把黑马牵制在黑王身前，再趁它无法移动时进攻！"
         ),
         principle: ltext!(
-            "An absolute pin freezes an enemy piece in place because moving it would expose their king to check (which is illegal).",
-            "Una clavada absoluta inmoviliza la pieza rival porque moverla dejaría a su rey en jaque.",
-            "動くとキングが取られる（反則）状態を作るのが絶対ピンです。",
-            "绝对牵制让敌子无法移动，否则会让王陷入将军（违例）。"
+            "In an absolute pin, a piece may not leave the line of its king: that would expose it to check, which is illegal. A knight cannot move at all; a queen, rook or bishop may still slide along that line.",
+            "En una clavada absoluta, la pieza no puede salir de la línea de su rey: lo dejaría en jaque, y eso es ilegal. Un caballo no puede moverse; una dama, torre o alfil a veces sí, sin salir de esa línea.",
+            "絶対ピンでは、駒はキングとの直線上から離れられません。離れるとキングがチェックになり、反則だからです。ナイトは全く動けませんが、クイーン、ルーク、ビショップはその線上なら動けることがあります。",
+            "绝对牵制中，棋子不能离开与王相连的直线，否则王会被将军，属于违例。马完全不能动；后、车、象有时仍可沿这条线移动。"
         ),
         fen: "4k3/pp3ppp/2n5/8/3P4/8/PP3PPP/4KB2 w - - 0 1",
         player_color: Color::White,
