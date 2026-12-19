@@ -63,7 +63,7 @@ pub fn render_checkers_board(
     palette: Palette,
 ) -> BoardPointerAction<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 36.0).min(available.y - 46.0).clamp(280.0, 660.0);
+    let side = (available.x - 44.0).min(available.y - 64.0).max(240.0);
     let (outer, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
@@ -217,7 +217,7 @@ pub fn render_chinese_checkers_board(
     palette: Palette,
 ) -> BoardPointerAction<Hex> {
     let available = ui.available_size();
-    let side = (available.x - 24.0).min(available.y - 34.0).clamp(300.0, 680.0);
+    let side = (available.x - 24.0).min(available.y - 34.0).max(240.0);
     let (outer, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
@@ -236,7 +236,7 @@ pub fn render_chinese_checkers_board(
     painter.circle_filled(center, side * 0.455, palette.wood_board);
     painter.circle_stroke(center, side * 0.455, Stroke::new(1.5_f32, palette.accent.linear_multiply(0.5)));
 
-    let hole_r = (scale * 0.56).clamp(5.0, 14.0);
+    let hole_r = scale * 0.56;
     let holes = all_holes();
 
     let pos_to_hex = |pos: Pos2| -> Option<Hex> {
@@ -358,7 +358,7 @@ pub fn render_go_board(
     palette: Palette,
 ) -> Option<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 36.0).min(available.y - 46.0).clamp(280.0, 650.0);
+    let side = (available.x - 36.0).min(available.y - 60.0).max(240.0);
     let (outer, _response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
@@ -484,7 +484,7 @@ pub fn render_gomoku_board(
     palette: Palette,
 ) -> Option<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 36.0).min(available.y - 46.0).clamp(300.0, 660.0);
+    let side = (available.x - 36.0).min(available.y - 60.0).max(240.0);
     let (outer, _response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 

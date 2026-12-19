@@ -1,5 +1,6 @@
 pub mod board_renderers;
 pub mod chess_renderer;
+pub mod fit;
 mod job;
 mod persistence;
 mod puzzles;
@@ -23,7 +24,7 @@ use crate::games::{AppMode, Difficulty, GameKind};
 use crate::i18n::{Lang, UiText};
 use crate::ui::board_renderers::BoardPointerAction;
 use crate::ui::chess_renderer::{draw_piece_preview, render_chess_board, ArrowKind, ChessBoardAction, ChessRenderOptions};
-use crate::ui::sprites_3d::Sprites3D;
+use crate::ui::sprites_3d::{SpriteImages, Sprites3D};
 use crate::ui::job::{Job, JobState};
 use crate::ui::puzzles::PuzzleRun;
 use crate::ui::theme::ThemeKind;
@@ -52,6 +53,11 @@ pub struct ChessAcademyApp {
     show_safe_dots: bool,
     view_3d: bool,
     sprites: Option<Sprites3D>,
+    /// Size of the sprites in use or on their way.
+    sprites_size: usize,
+    sprites_job: Option<Job<SpriteImages>>,
+    /// Zoom chosen for the size of the window, once it is known.
+    zoom: Option<f32>,
 
     // --- Chess state ---
     chess_pos: Position,
@@ -147,6 +153,9 @@ impl ChessAcademyApp {
             show_safe_dots: true,
             view_3d: true,
             sprites: None,
+            sprites_size: 0,
+            sprites_job: None,
+            zoom: None,
 
             chess_pos: Position::starting(),
             chess_undo: Vec::new(),
@@ -933,9 +942,7 @@ impl eframe::App for ChessAcademyApp {
         self.poll_board_ais(ctx);
         self.poll_hints(ctx);
         self.poll_puzzle(ctx);
-        if self.sprites.is_none() {
-            self.sprites = Some(Sprites3D::bake(ctx));
-        }
+        self.fit_to_window(ctx);
 
         let palette = self.theme.palette();
         let mut visuals = if palette.is_dark {
@@ -962,13 +969,16 @@ impl eframe::App for ChessAcademyApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(UiText::APP_TITLE.get(self.lang))
-                            .strong()
-                            .size(18.0)
-                            .color(palette.accent),
-                    );
-                    ui.separator();
+                    // In a narrow window, the space is for the buttons.
+                    if ui.available_width() > 1180.0 {
+                        ui.label(
+                            RichText::new(UiText::APP_TITLE.get(self.lang))
+                                .strong()
+                                .size(18.0)
+                                .color(palette.accent),
+                        );
+                        ui.separator();
+                    }
 
                     for kind in GameKind::ALL {
                         let active = self.game == kind;

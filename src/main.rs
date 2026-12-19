@@ -20,8 +20,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Chess Academy Rust — Chess, Checkers, Chinese Checkers, Go & Gomoku")
-            .with_inner_size([1280.0, 820.0])
-            .with_min_inner_size([980.0, 680.0])
+            .with_inner_size(ui::fit::DESIGN_SIZE)
+            .with_min_inner_size(ui::fit::MIN_SIZE)
             .with_icon(build_window_icon()),
         ..Default::default()
     };

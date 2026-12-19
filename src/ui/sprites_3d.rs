@@ -2,11 +2,12 @@
 //!
 //! Generates crisp, anti-aliased 3D sculpted Staunton chess pieces, turned wooden
 //! Checkers discs (with metallic gold crowns for Kings), glossy glass Chinese
-//! Checkers marbles, and biconvex Go/Gomoku stones once on startup.
+//! Checkers marbles, and biconvex Go/Gomoku stones on startup, and again at a larger size if the
+//! window needs it.
 
 use std::thread;
 
-use eframe::egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureOptions, Vec2};
 
 use crate::games::checkers::{CheckersColor, CheckersPiece};
 use crate::games::chess::board::{Color, Piece, PieceKind};
@@ -20,111 +21,89 @@ pub struct Sprites3D {
     pub stones: [TextureHandle; 2],     // [Black, White]
 }
 
-impl Sprites3D {
-    /// Bakes all 3D textures in parallel and uploads them to egui's GPU texture atlas.
-    pub fn bake(ctx: &Context) -> Self {
-        let chess_size = 160usize;
-        let checker_size = 112usize;
-        let marble_size = 88usize;
-        let stone_size = 88usize;
+/// The sprites as images, before they are uploaded to the GPU.
+pub struct SpriteImages {
+    /// In the order `Sprites3D::upload` takes them.
+    images: Vec<ColorImage>,
+}
 
-        let pieces = [
-            PieceKind::Pawn,
-            PieceKind::Rook,
-            PieceKind::Knight,
-            PieceKind::Bishop,
-            PieceKind::Queen,
-            PieceKind::King,
-        ];
+impl SpriteImages {
+    /// Enough for the default window.
+    pub const MIN_SIZE: usize = 160;
 
-        // Bake 12 chess pieces + 4 checkers + 2 marbles + 2 stones in parallel.
-        let (chess_rgba, checker_rgba, marble_rgba, stone_rgba) = thread::scope(|s| {
-            let mut chess_handles = Vec::with_capacity(12);
-            for color in [Color::White, Color::Black] {
-                for &kind in &pieces {
-                    chess_handles.push(s.spawn(move || {
-                        render_chess_piece_rgba(Piece::new(color, kind), chess_size)
-                    }));
-                }
+    /// Side of the chess pieces that looks sharp on a window of `pixels`.
+    pub fn size_for(pixels: Vec2) -> usize {
+        // A piece at the front takes about a sixth of the board.
+        let piece = pixels.min_elem() * 0.18;
+        ((piece / 32.0).ceil() as usize * 32).clamp(Self::MIN_SIZE, 640)
+    }
+
+    /// Renders everything in parallel. Takes a while at the larger sizes.
+    pub fn render(size: usize) -> Self {
+        let checker_size = size * 7 / 10;
+        let stone_size = size * 11 / 20;
+        type Render = Box<dyn FnOnce() -> (usize, Vec<u8>) + Send>;
+        let mut renders: Vec<Render> = Vec::new();
+        for color in [Color::White, Color::Black] {
+            for kind in [
+                PieceKind::Pawn,
+                PieceKind::Rook,
+                PieceKind::Knight,
+                PieceKind::Bishop,
+                PieceKind::Queen,
+                PieceKind::King,
+            ] {
+                let piece = Piece::new(color, kind);
+                renders.push(Box::new(move || (size, render_chess_piece_rgba(piece, size))));
             }
-
-            let mut checker_handles = Vec::with_capacity(4);
-            for color in [CheckersColor::Red, CheckersColor::Cream] {
-                for is_king in [false, true] {
-                    checker_handles.push(s.spawn(move || {
-                        render_checker_rgba(
-                            CheckersPiece { color, is_king },
-                            checker_size,
-                        )
-                    }));
-                }
+        }
+        for color in [CheckersColor::Red, CheckersColor::Cream] {
+            for is_king in [false, true] {
+                let piece = CheckersPiece { color, is_king };
+                renders.push(Box::new(move || (checker_size, render_checker_rgba(piece, checker_size))));
             }
+        }
+        for player in [CcPlayer::South, CcPlayer::North] {
+            renders.push(Box::new(move || (stone_size, render_marble_rgba(player, stone_size))));
+        }
+        for stone in [Stone::Black, Stone::White] {
+            renders.push(Box::new(move || (stone_size, render_stone_rgba(stone, stone_size))));
+        }
 
-            let m_south = s.spawn(|| render_marble_rgba(CcPlayer::South, marble_size));
-            let m_north = s.spawn(|| render_marble_rgba(CcPlayer::North, marble_size));
-            let st_black = s.spawn(|| render_stone_rgba(Stone::Black, stone_size));
-            let st_white = s.spawn(|| render_stone_rgba(Stone::White, stone_size));
-
-            let chess_out: Vec<Vec<u8>> = chess_handles.into_iter().map(|h| h.join().unwrap()).collect();
-            let checker_out: Vec<Vec<u8>> = checker_handles.into_iter().map(|h| h.join().unwrap()).collect();
-            (
-                chess_out,
-                checker_out,
-                [m_south.join().unwrap(), m_north.join().unwrap()],
-                [st_black.join().unwrap(), st_white.join().unwrap()],
-            )
+        let images = thread::scope(|s| {
+            let threads: Vec<_> = renders
+                .into_iter()
+                .map(|render| {
+                    s.spawn(move || {
+                        let (size, rgba) = render();
+                        ColorImage::from_rgba_unmultiplied([size, size], &rgba)
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
         });
+        Self { images }
+    }
+}
 
-        let opts = TextureOptions::LINEAR;
-        let load = |name: String, rgba: &[u8], size: usize| -> TextureHandle {
-            let img = ColorImage::from_rgba_unmultiplied([size, size], rgba);
-            ctx.load_texture(name, img, opts)
+impl Sprites3D {
+    pub fn upload(ctx: &Context, sprites: SpriteImages) -> Self {
+        // Smaller copies keep the edges clean when the board is much smaller than the sprites.
+        let options = TextureOptions {
+            mipmap_mode: Some(TextureFilter::Linear),
+            ..TextureOptions::LINEAR
         };
-
-        let mut ci = chess_rgba.into_iter();
-        let w_chess = [
-            load("chess_wp".into(), &ci.next().unwrap(), chess_size),
-            load("chess_wr".into(), &ci.next().unwrap(), chess_size),
-            load("chess_wn".into(), &ci.next().unwrap(), chess_size),
-            load("chess_wb".into(), &ci.next().unwrap(), chess_size),
-            load("chess_wq".into(), &ci.next().unwrap(), chess_size),
-            load("chess_wk".into(), &ci.next().unwrap(), chess_size),
-        ];
-        let b_chess = [
-            load("chess_bp".into(), &ci.next().unwrap(), chess_size),
-            load("chess_br".into(), &ci.next().unwrap(), chess_size),
-            load("chess_bn".into(), &ci.next().unwrap(), chess_size),
-            load("chess_bb".into(), &ci.next().unwrap(), chess_size),
-            load("chess_bq".into(), &ci.next().unwrap(), chess_size),
-            load("chess_bk".into(), &ci.next().unwrap(), chess_size),
-        ];
-
-        let mut ki = checker_rgba.into_iter();
-        let checkers = [
-            [
-                load("chk_rm".into(), &ki.next().unwrap(), checker_size),
-                load("chk_rk".into(), &ki.next().unwrap(), checker_size),
-            ],
-            [
-                load("chk_cm".into(), &ki.next().unwrap(), checker_size),
-                load("chk_ck".into(), &ki.next().unwrap(), checker_size),
-            ],
-        ];
-
-        let cc_marbles = [
-            load("cc_south".into(), &marble_rgba[0], marble_size),
-            load("cc_north".into(), &marble_rgba[1], marble_size),
-        ];
-        let stones = [
-            load("stone_b".into(), &stone_rgba[0], stone_size),
-            load("stone_w".into(), &stone_rgba[1], stone_size),
-        ];
-
+        let mut textures = sprites
+            .images
+            .into_iter()
+            .enumerate()
+            .map(|(i, image)| ctx.load_texture(format!("sprite_{i}"), image, options));
+        let mut next = || textures.next().expect("one image per sprite");
         Self {
-            chess: [w_chess, b_chess],
-            checkers,
-            cc_marbles,
-            stones,
+            chess: std::array::from_fn(|_| std::array::from_fn(|_| next())),
+            checkers: std::array::from_fn(|_| std::array::from_fn(|_| next())),
+            cc_marbles: std::array::from_fn(|_| next()),
+            stones: std::array::from_fn(|_| next()),
         }
     }
 
@@ -348,7 +327,8 @@ fn sd_rook(p: Vec3) -> f32 {
     // Carve 6 battlements around the turret rim.
     let angle = p.z.atan2(p.x);
     let notch = (angle * 6.0).cos();
-    let notch_cut = (notch - 0.18) * 0.22;
+    // Scaled to be close to a real distance: overestimating it leaves noise on the edges.
+    let notch_cut = (notch - 0.18) * p.x.hypot(p.z).max(0.05) / 6.0;
     let in_rim_y = 1.13 - p.y;
     let cut = smax(notch_cut, in_rim_y, 0.015);
     turret = smax(turret, -cut, 0.012);

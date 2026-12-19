@@ -124,37 +124,55 @@ pub struct ChessRenderOptions<'a> {
     pub palette: Palette,
 }
 
+/// Width of the frame around the squares, as a fraction of the board.
+fn board_padding(view_3d: bool) -> (f32, f32) {
+    (0.042, if view_3d { 0.052 } else { 0.032 })
+}
+
+struct BoardLayout {
+    proj: BoardProjection,
+    slab_thickness: f32,
+    bar_rect: Rect,
+}
+
+/// The largest board, with the evaluation bar on its left, that fits in `area`.
+fn board_layout(area: Rect, view_3d: bool) -> BoardLayout {
+    const BAR_WIDTH: f32 = 26.0;
+    // What is drawn around the squares, as a fraction of the board's width: the back pieces
+    // above, the frame and the slab with its shadow below, and the frame on each side.
+    let (height, above, slab, below, side) = if view_3d {
+        (0.78, 0.062, 0.027, 0.096, 0.056)
+    } else {
+        (1.0, 0.036, 0.008, 0.066, 0.046)
+    };
+    let gap = 8.0;
+    let width = ((area.width() - BAR_WIDTH - gap) / (1.0 + 2.0 * side))
+        .min(area.height() / (above + height + below))
+        .max(240.0);
+
+    let total = BAR_WIDTH + gap + width * (1.0 + 2.0 * side);
+    let left = area.center().x - total * 0.5;
+    let top = area.center().y - width * (above + height + below) * 0.5 + width * above;
+    let center_x = left + BAR_WIDTH + gap + width * (0.5 + side);
+    BoardLayout {
+        proj: if view_3d {
+            BoardProjection::new_3d(center_x, top, width)
+        } else {
+            BoardProjection::new_2d(center_x, top, width)
+        },
+        slab_thickness: width * slab,
+        bar_rect: Rect::from_min_size(Pos2::new(left, top), Vec2::new(BAR_WIDTH, width * height)),
+    }
+}
+
 /// Renders the Chess board in luxury 3D perspective (or flat 2D) with sculpted SDF Staunton pieces,
 /// supporting both drag-and-drop and click-to-move with cursor feedback.
 pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> ChessBoardAction {
-    let available = ui.available_size();
-    let eval_bar_w = 26.0;
-    let gap = 16.0;
-    let top_headroom = if opts.view_3d { 46.0 } else { 14.0 };
-    let slab_thickness = if opts.view_3d { 20.0 } else { 6.0 };
-
-    let max_w = (available.x - eval_bar_w - gap - 48.0).clamp(280.0, 740.0);
-    let max_h = (available.y - top_headroom - slab_thickness - 36.0).clamp(240.0, 680.0);
-
-    let (proj, bar_top, bar_height) = if opts.view_3d {
-        let bot_w = max_w.min(max_h / 0.78);
-        let h = bot_w * 0.78;
-        let center_x = ui.min_rect().left() + eval_bar_w + gap + (available.x - eval_bar_w - gap) * 0.5;
-        let top_y = ui.min_rect().top() + top_headroom + ((available.y - top_headroom - slab_thickness - h) * 0.5).max(0.0);
-        (BoardProjection::new_3d(center_x, top_y, bot_w), top_y, h)
-    } else {
-        let side = max_w.min(max_h);
-        let center_x = ui.min_rect().left() + eval_bar_w + gap + (available.x - eval_bar_w - gap) * 0.5;
-        let top_y = ui.min_rect().top() + ((available.y - side) * 0.5).max(0.0);
-        (BoardProjection::new_2d(center_x, top_y, side), top_y, side)
-    };
-
-    let (outer_rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
+    let (outer_rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let painter = ui.painter_at(outer_rect);
 
     // Sleek vertical evaluation bar beside the board.
-    let bar_x = (proj.center_x - proj.bot_width * 0.5 - gap - eval_bar_w - 14.0).max(outer_rect.left() + 4.0);
-    let bar_rect = Rect::from_min_size(Pos2::new(bar_x, bar_top), Vec2::new(eval_bar_w, bar_height));
+    let BoardLayout { proj, slab_thickness, bar_rect } = board_layout(outer_rect, opts.view_3d);
     draw_eval_bar(&painter, bar_rect, opts.eval_white_cp, opts.flipped, opts.palette);
 
     let sq_to_visual = |sq: u8| -> (u8, u8) {
@@ -178,8 +196,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
     let hover_sq = pointer_pos.and_then(pos_to_sq);
 
     // Draw luxury beveled 3D board slab & ambient desk drop shadow.
-    let pad_u = 0.042;
-    let pad_v = if opts.view_3d { 0.052 } else { 0.032 };
+    let (pad_u, pad_v) = board_padding(opts.view_3d);
     let tl = proj.uv_to_screen(-pad_u, -pad_v);
     let tr = proj.uv_to_screen(1.0 + pad_u, -pad_v);
     let br = proj.uv_to_screen(1.0 + pad_u, 1.0 + pad_v);
@@ -283,6 +300,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
 
     // Coordinates neatly embedded into the beveled outer frame.
     let coord_col = opts.palette.muted;
+    let coord_font = FontId::proportional((proj.bot_width / 64.0).max(9.0));
     for i in 0..8u8 {
         let rank_num = if opts.flipped { i } else { 7 - i };
         let v_mid = (i as f32 + 0.5) / 8.0;
@@ -291,7 +309,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
             left_p,
             Align2::CENTER_CENTER,
             (b'1' + rank_num) as char,
-            FontId::proportional(11.5),
+            coord_font.clone(),
             coord_col,
         );
 
@@ -302,7 +320,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
             bot_p,
             Align2::CENTER_CENTER,
             (b'a' + file_idx) as char,
-            FontId::proportional(11.5),
+            coord_font.clone(),
             coord_col,
         );
     }
@@ -513,7 +531,7 @@ fn draw_eval_bar(painter: &Painter, rect: Rect, eval_white_cp: i32, flipped: boo
         Pos2::new(rect.center().x, rect.top() + 12.0)
     };
     let text_col = if eval_white_cp >= 0 { black_col } else { white_col };
-    painter.text(label_pos, Align2::CENTER_CENTER, label, FontId::proportional(9.5), text_col);
+    painter.text(label_pos, Align2::CENTER_CENTER, label, FontId::proportional(10.5), text_col);
 }
 
 fn draw_arrow(painter: &Painter, from: Pos2, to: Pos2, width: f32, color: Color32) {
@@ -549,4 +567,50 @@ pub fn draw_piece_preview(painter: &Painter, sprites: &Sprites3D, rect: Rect, co
         Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
         Color32::WHITE,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everything that `render_chess_board` draws at the edges.
+    fn drawn_area(layout: &BoardLayout, view_3d: bool) -> Rect {
+        let BoardLayout { proj, slab_thickness, bar_rect } = layout;
+        let (pad_u, pad_v) = board_padding(view_3d);
+        let mut drawn = *bar_rect;
+        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            let pad = |x: f32, pad: f32| if x == 0.0 { -pad } else { 1.0 + pad };
+            drawn.extend_with(proj.uv_to_screen(pad(u, pad_u), pad(v, pad_v)));
+        }
+        drawn.max.y += slab_thickness;
+        // The king at the back.
+        let v = 0.78 / 8.0;
+        let size = proj.row_width(v) / 8.0 * if view_3d { 1.40 } else { 1.12 };
+        drawn.extend_with_y(proj.uv_to_screen(0.5, v).y - size * 0.87);
+        drawn
+    }
+
+    #[test]
+    fn the_board_fills_the_space_and_never_leaves_it() {
+        for view_3d in [true, false] {
+            for (w, h) in [(560.0, 560.0), (880.0, 730.0), (1400.0, 900.0), (3000.0, 1500.0), (700.0, 1600.0)] {
+                let area = Rect::from_min_size(Pos2::new(10.0, 50.0), Vec2::new(w, h));
+                let drawn = drawn_area(&board_layout(area, view_3d), view_3d);
+                assert!(area.expand(0.5).contains_rect(drawn), "{view_3d} {w}x{h}: {drawn:?}");
+                let filled = (drawn.width() / w).max(drawn.height() / h);
+                assert!(filled > 0.93, "{view_3d} {w}x{h}: only {filled}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_bar_does_not_cover_the_board() {
+        for width in [560.0, 900.0, 2000.0] {
+            let area = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 4000.0));
+            let layout = board_layout(area, true);
+            let (pad_u, pad_v) = board_padding(true);
+            let corner = layout.proj.uv_to_screen(-pad_u, 1.0 + pad_v);
+            assert!(layout.bar_rect.right() < corner.x);
+        }
+    }
 }

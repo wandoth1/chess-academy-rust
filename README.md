@@ -70,6 +70,7 @@ src/
     ├── mod.rs                 # Main eframe app, top bar, coaching/academy panels
     ├── job.rs                 # Runs slow AI work on a background thread
     ├── persistence.rs         # Saves lesson and exercise progress, and preferences
+    ├── fit.rs                 # Fits texts, controls and piece detail to the window
     ├── puzzles.rs             # Exercises tab of the Academy
     ├── theme.rs               # Walnut, Midnight, Sakura Zen palettes
     ├── sprites_3d.rs          # Raymarches the 3D pieces and stones into sprites
