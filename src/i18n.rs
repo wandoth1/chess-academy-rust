@@ -121,6 +121,8 @@ impl UiText {
     pub const BTN_HINT: LocalizedText = ltext!("Hint", "Pista", "ヒント", "提示");
     pub const BTN_UNDO: LocalizedText = ltext!("Undo", "Deshacer", "戻す", "悔棋");
     pub const BTN_FLIP: LocalizedText = ltext!("Flip", "Girar", "反転", "翻转");
+    pub const VIEW_3D: LocalizedText = ltext!("3D View", "Vista 3D", "3D表示", "3D视角");
+    pub const VIEW_2D: LocalizedText = ltext!("2D View", "Vista 2D", "2D表示", "2D视角");
     pub const BTN_NEW_GAME: LocalizedText = ltext!("New Game", "Nueva partida", "新規対局", "新对局");
     pub const BTN_PASS: LocalizedText = ltext!("Pass", "Pasar", "パス", "停一手");
     pub const BTN_RETRY: LocalizedText = ltext!("Retry", "Reintentar", "やり直し", "重试");

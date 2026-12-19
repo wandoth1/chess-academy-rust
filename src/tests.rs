@@ -271,5 +271,71 @@ fn i18n_all_languages_non_empty() {
         assert!(!UiText::MODE_ACADEMY.get(lang).is_empty());
         assert!(!UiText::WELCOME_CHESS.get(lang).is_empty());
         assert!(!UiText::GO_ATARI_ALERT.get(lang).is_empty());
+        assert!(!UiText::VIEW_3D.get(lang).is_empty());
+        assert!(!UiText::VIEW_2D.get(lang).is_empty());
+    }
+}
+
+#[test]
+fn sprites_3d_all_chess_pieces_valid() {
+    use crate::games::chess::board::{Piece, PieceKind};
+    use crate::ui::sprites_3d::render_chess_piece_rgba;
+
+    let size = 48usize;
+    let opaque_top_row = |rgba: &[u8]| -> usize {
+        for y in 0..size {
+            for x in 0..size {
+                if rgba[(y * size + x) * 4 + 3] > 200 {
+                    return y;
+                }
+            }
+        }
+        size
+    };
+
+    let mut pawn_top = 0;
+    let mut king_top = 0;
+    for color in [Color::White, Color::Black] {
+        for kind in [
+            PieceKind::Pawn,
+            PieceKind::Rook,
+            PieceKind::Knight,
+            PieceKind::Bishop,
+            PieceKind::Queen,
+            PieceKind::King,
+        ] {
+            let rgba = render_chess_piece_rgba(Piece::new(color, kind), size);
+            assert_eq!(rgba.len(), size * size * 4);
+            let opaque = rgba.chunks(4).filter(|px| px[3] > 200).count();
+            assert!(opaque > 120, "3D sprite for {color:?} {kind:?} must contain opaque pixels");
+            if color == Color::White && kind == PieceKind::Pawn {
+                pawn_top = opaque_top_row(&rgba);
+            }
+            if color == Color::White && kind == PieceKind::King {
+                king_top = opaque_top_row(&rgba);
+            }
+        }
+    }
+    assert!(king_top < pawn_top, "3D King must render taller than 3D Pawn (king_top={king_top}, pawn_top={pawn_top})");
+}
+
+#[test]
+fn chess_3d_projection_round_trip() {
+    use crate::ui::chess_renderer::BoardProjection;
+
+    for proj in [
+        BoardProjection::new_3d(400.0, 80.0, 600.0),
+        BoardProjection::new_2d(400.0, 80.0, 560.0),
+    ] {
+        for r in 0..8 {
+            for c in 0..8 {
+                let u = (c as f32 + 0.5) / 8.0;
+                let v = (r as f32 + 0.5) / 8.0;
+                let p = proj.uv_to_screen(u, v);
+                let (u2, v2) = proj.screen_to_uv(p).expect("square center must invert");
+                assert!((u - u2).abs() < 1e-4, "u round-trip mismatch: {u} vs {u2}");
+                assert!((v - v2).abs() < 1e-4, "v round-trip mismatch: {v} vs {v2}");
+            }
+        }
     }
 }

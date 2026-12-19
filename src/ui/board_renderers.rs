@@ -1,9 +1,10 @@
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 
-use crate::games::checkers::{CheckersBoard, CheckersColor, CheckersMove, CheckersPiece};
-use crate::games::chinese_checkers::{all_holes, hex_to_xy, is_north_home, is_south_home, CcBoard, CcMove, CcPlayer, Hex};
+use crate::games::checkers::{CheckersBoard, CheckersMove};
+use crate::games::chinese_checkers::{all_holes, hex_to_xy, is_north_home, is_south_home, CcBoard, CcMove, Hex};
 use crate::games::go::{GoBoard, Stone, GO_SIZE};
 use crate::games::gomoku::{GomokuBoard, GomokuStatus, GomokuStone, GOMOKU_SIZE};
+use crate::ui::sprites_3d::Sprites3D;
 use crate::ui::theme::Palette;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -14,35 +15,47 @@ pub enum BoardPointerAction<T> {
     Cancel,
 }
 
-// =============================================================================
-// CHECKERS 8x8 RENDERER (Drag-and-Drop + Click-to-Move)
-// =============================================================================
-fn draw_checker_piece(painter: &egui::Painter, center: Pos2, rad: f32, piece: CheckersPiece) {
-    let (fill, rim) = match piece.color {
-        CheckersColor::Red => (Color32::from_rgb(200, 56, 52), Color32::from_rgb(122, 24, 24)),
-        CheckersColor::Cream => (Color32::from_rgb(242, 232, 210), Color32::from_rgb(156, 138, 108)),
-    };
-    painter.circle_filled(center + Vec2::new(0.0, 3.0), rad, Color32::from_black_alpha(70));
-    painter.circle(center, rad, fill, Stroke::new(2.5_f32, rim));
-    painter.circle_stroke(center, rad * 0.72, Stroke::new(1.5_f32, Color32::from_white_alpha(90)));
-    if piece.is_king {
-        let gold = Color32::from_rgb(246, 202, 74);
-        let pts = vec![
-            center + Vec2::new(-rad * 0.42, rad * 0.22),
-            center + Vec2::new(-rad * 0.46, -rad * 0.16),
-            center + Vec2::new(-rad * 0.18, rad * 0.04),
-            center + Vec2::new(0.0, -rad * 0.28),
-            center + Vec2::new(rad * 0.18, rad * 0.04),
-            center + Vec2::new(rad * 0.46, -rad * 0.16),
-            center + Vec2::new(rad * 0.42, rad * 0.22),
-        ];
-        painter.add(Shape::convex_polygon(pts, gold, Stroke::new(1.2_f32, Color32::from_rgb(110, 74, 16))));
-    }
+fn draw_3d_slab(painter: &egui::Painter, rect: Rect, thickness: f32, palette: Palette) {
+    // Soft ambient desk drop shadows.
+    painter.rect_filled(
+        rect.expand(10.0).translate(Vec2::new(0.0, thickness + 10.0)),
+        12.0,
+        Color32::from_black_alpha(42),
+    );
+    painter.rect_filled(
+        rect.expand(4.0).translate(Vec2::new(0.0, thickness + 4.0)),
+        10.0,
+        Color32::from_black_alpha(58),
+    );
+    // Visible front 3D slab edge.
+    let side_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), rect.bottom() - 8.0),
+        Pos2::new(rect.right(), rect.bottom() + thickness),
+    );
+    painter.rect_filled(side_rect, 8.0, palette.slab_front);
+    painter.rect_stroke(side_rect, 8.0, Stroke::new(1.0_f32, Color32::from_black_alpha(110)));
+    // Top face.
+    painter.rect_filled(rect, 9.0, palette.board_frame);
+    painter.rect_stroke(rect, 9.0, Stroke::new(1.5_f32, palette.border));
 }
 
+fn draw_tex_centered(painter: &egui::Painter, tex_id: egui::TextureId, center: Pos2, size: f32) {
+    let rect = Rect::from_center_size(center, Vec2::splat(size));
+    painter.image(
+        tex_id,
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
+// =============================================================================
+// CHECKERS 8x8 RENDERER (3D turned wooden discs + crowns)
+// =============================================================================
 pub fn render_checkers_board(
     ui: &mut egui::Ui,
     board: &CheckersBoard,
+    sprites: &Sprites3D,
     selected: Option<(usize, usize)>,
     dragging: Option<(usize, usize)>,
     legal_moves: &[CheckersMove],
@@ -50,15 +63,12 @@ pub fn render_checkers_board(
     palette: Palette,
 ) -> BoardPointerAction<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 24.0).min(available.y - 24.0).clamp(280.0, 680.0);
+    let side = (available.x - 36.0).min(available.y - 46.0).clamp(280.0, 660.0);
     let (outer, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
-    let board_rect = Rect::from_center_size(outer.center(), Vec2::splat(side));
-    let frame = board_rect.expand(8.0);
-    painter.rect_filled(frame.translate(Vec2::new(0.0, 3.0)), 8.0, Color32::from_black_alpha(70));
-    painter.rect_filled(frame, 8.0, palette.board_frame);
-    painter.rect_stroke(frame, 8.0, Stroke::new(1.5_f32, palette.border));
+    let board_rect = Rect::from_center_size(outer.center() - Vec2::new(0.0, 6.0), Vec2::splat(side));
+    draw_3d_slab(&painter, board_rect.expand(12.0), 14.0, palette);
 
     let sq = side / 8.0;
     let pos_to_rc = |pos: Pos2| -> Option<(usize, usize)> {
@@ -108,7 +118,7 @@ pub fn render_checkers_board(
 
             if dragging != Some((r, c)) {
                 if let Some(piece) = board.cells[r][c] {
-                    draw_checker_piece(&painter, rect.center(), sq * 0.37, piece);
+                    draw_tex_centered(&painter, sprites.checker_tex(piece).id(), rect.center(), sq * 0.94);
                 }
             }
         }
@@ -125,9 +135,9 @@ pub fn render_checkers_board(
             let col = if mv.is_capture() {
                 Color32::from_rgb(245, 196, 56)
             } else {
-                Color32::from_rgb(46, 204, 113)
+                Color32::from_rgb(46, 208, 124)
             };
-            painter.circle(center, sq * 0.17, col, Stroke::new(1.5_f32, Color32::BLACK));
+            painter.circle(center, sq * 0.16, col, Stroke::new(1.5_f32, Color32::from_black_alpha(150)));
         }
     }
 
@@ -147,14 +157,14 @@ pub fn render_checkers_board(
         }
     }
 
-    // Dragged piece floating smoothly under cursor.
+    // Dragged 3D checker floating under cursor.
     if let (Some((dr, dc)), Some(p)) = (dragging, pointer_pos) {
         if let Some(piece) = board.cells[dr][dc] {
-            draw_checker_piece(&painter, p, sq * 0.37 * 1.12, piece);
+            painter.circle_filled(p + Vec2::new(0.0, 9.0), sq * 0.36, Color32::from_black_alpha(65));
+            draw_tex_centered(&painter, sprites.checker_tex(piece).id(), p, sq * 1.06);
         }
     }
 
-    // Cursor feedback.
     if dragging.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else if let Some(hrc) = hover_rc {
@@ -194,24 +204,12 @@ pub fn render_checkers_board(
 }
 
 // =============================================================================
-// CHINESE CHECKERS 121-HOLE STAR RENDERER (Drag-and-Drop + Click-to-Move)
+// CHINESE CHECKERS 121-HOLE STAR RENDERER (3D glass marbles)
 // =============================================================================
-fn draw_marble(painter: &egui::Painter, p: Pos2, mr: f32, owner: CcPlayer, selected: bool) {
-    let (fill, highlight) = match owner {
-        CcPlayer::South => (Color32::from_rgb(228, 88, 72), Color32::from_rgb(255, 188, 176)),
-        CcPlayer::North => (Color32::from_rgb(36, 162, 152), Color32::from_rgb(162, 238, 228)),
-    };
-    painter.circle_filled(p + Vec2::new(0.0, 2.0), mr, Color32::from_black_alpha(75));
-    painter.circle(p, mr, fill, Stroke::new(1.2_f32, Color32::from_black_alpha(120)));
-    painter.circle_filled(p + Vec2::new(-mr * 0.28, -mr * 0.28), mr * 0.3, highlight);
-    if selected {
-        painter.circle_stroke(p, mr * 1.25, Stroke::new(3.0_f32, Color32::from_rgb(245, 212, 72)));
-    }
-}
-
 pub fn render_chinese_checkers_board(
     ui: &mut egui::Ui,
     board: &CcBoard,
+    sprites: &Sprites3D,
     selected: Option<Hex>,
     dragging: Option<Hex>,
     legal_from_sel: &[CcMove],
@@ -219,11 +217,11 @@ pub fn render_chinese_checkers_board(
     palette: Palette,
 ) -> BoardPointerAction<Hex> {
     let available = ui.available_size();
-    let side = (available.x - 20.0).min(available.y - 20.0).clamp(300.0, 690.0);
+    let side = (available.x - 24.0).min(available.y - 34.0).clamp(300.0, 680.0);
     let (outer, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
-    let center = outer.center();
+    let center = outer.center() - Vec2::new(0.0, 6.0);
     let scale = side / 27.5;
 
     let to_screen = |h: Hex| -> Pos2 {
@@ -231,15 +229,12 @@ pub fn render_chinese_checkers_board(
         Pos2::new(center.x + x * scale, center.y + y * scale)
     };
 
-    // Draw warm wooden circular plaque behind the star.
-    painter.circle_filled(center + Vec2::new(0.0, 4.0), side * 0.49, Color32::from_black_alpha(70));
-    painter.circle(
-        center,
-        side * 0.48,
-        palette.board_frame,
-        Stroke::new(2.0_f32, palette.border),
-    );
+    // Thick 3D circular wooden plaque.
+    painter.circle_filled(center + Vec2::new(0.0, 18.0), side * 0.49, Color32::from_black_alpha(48));
+    painter.circle_filled(center + Vec2::new(0.0, 11.0), side * 0.485, palette.slab_front);
+    painter.circle(center, side * 0.48, palette.board_frame, Stroke::new(2.0_f32, palette.border));
     painter.circle_filled(center, side * 0.455, palette.wood_board);
+    painter.circle_stroke(center, side * 0.455, Stroke::new(1.5_f32, palette.accent.linear_multiply(0.5)));
 
     let hole_r = (scale * 0.56).clamp(5.0, 14.0);
     let holes = all_holes();
@@ -258,16 +253,15 @@ pub fn render_chinese_checkers_board(
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
     let hover_hex = pointer_pos.and_then(pos_to_hex);
 
-    // Draw hint jump chain first so marbles stay crisp on top.
     if let Some(hm) = hint_move {
         for pair in hm.path.windows(2) {
-            let p0 = to_screen(pair[0]);
-            let p1 = to_screen(pair[1]);
-            painter.line_segment([p0, p1], Stroke::new(4.5_f32, Color32::from_rgba_unmultiplied(245, 196, 56, 220)));
+            painter.line_segment(
+                [to_screen(pair[0]), to_screen(pair[1])],
+                Stroke::new(4.5_f32, Color32::from_rgba_unmultiplied(245, 196, 56, 220)),
+            );
         }
     }
 
-    // Legal jump path previews from selected marble.
     for mv in legal_from_sel {
         if mv.path.len() > 2 {
             for pair in mv.path.windows(2) {
@@ -282,17 +276,16 @@ pub fn render_chinese_checkers_board(
     for &h in &holes {
         let p = to_screen(h);
         let hole_tint = if is_north_home(h) {
-            Color32::from_rgb(132, 186, 178)
+            Color32::from_rgb(122, 178, 170)
         } else if is_south_home(h) {
-            Color32::from_rgb(218, 160, 146)
+            Color32::from_rgb(212, 152, 138)
         } else {
-            Color32::from_rgb(174, 138, 92)
+            Color32::from_rgb(164, 128, 86)
         };
-        painter.circle(p, hole_r, hole_tint, Stroke::new(1.0_f32, Color32::from_black_alpha(70)));
+        painter.circle(p, hole_r, hole_tint, Stroke::new(1.0_f32, Color32::from_black_alpha(75)));
 
-        // Highlight destination rings.
         if legal_from_sel.iter().any(|m| m.to() == h) {
-            painter.circle_stroke(p, hole_r * 1.18, Stroke::new(3.0_f32, Color32::from_rgb(46, 204, 113)));
+            painter.circle_stroke(p, hole_r * 1.18, Stroke::new(3.0_f32, Color32::from_rgb(46, 208, 124)));
         }
         if hover_hex == Some(h) && dragging.is_some() {
             painter.circle_stroke(p, hole_r * 1.24, Stroke::new(2.5_f32, Color32::WHITE));
@@ -300,19 +293,21 @@ pub fn render_chinese_checkers_board(
 
         if dragging != Some(h) {
             if let Some(&owner) = board.marbles.get(&h) {
-                draw_marble(&painter, p, hole_r * 0.98, owner, selected == Some(h));
+                draw_tex_centered(&painter, sprites.marble_tex(owner).id(), p, hole_r * 2.38);
+                if selected == Some(h) {
+                    painter.circle_stroke(p, hole_r * 1.22, Stroke::new(3.0_f32, Color32::from_rgb(245, 212, 72)));
+                }
             }
         }
     }
 
-    // Dragged marble floating smoothly under cursor.
     if let (Some(dh), Some(p)) = (dragging, pointer_pos) {
         if let Some(&owner) = board.marbles.get(&dh) {
-            draw_marble(&painter, p, hole_r * 0.98 * 1.12, owner, true);
+            painter.circle_filled(p + Vec2::new(0.0, 8.0), hole_r * 0.9, Color32::from_black_alpha(65));
+            draw_tex_centered(&painter, sprites.marble_tex(owner).id(), p, hole_r * 2.66);
         }
     }
 
-    // Cursor feedback.
     if dragging.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
     } else if let Some(hh) = hover_hex {
@@ -352,25 +347,24 @@ pub fn render_chinese_checkers_board(
 }
 
 // =============================================================================
-// GO 9x9 (IGO / WEIQI) RENDERER (Instant Press + Ghost Preview)
+// GO 9x9 (IGO / WEIQI) RENDERER (3D biconvex Yunzi & clam-shell stones)
 // =============================================================================
 pub fn render_go_board(
     ui: &mut egui::Ui,
     board: &GoBoard,
+    sprites: &Sprites3D,
     show_coach_overlays: bool,
     hint: Option<(usize, usize)>,
     palette: Palette,
 ) -> Option<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 24.0).min(available.y - 24.0).clamp(280.0, 660.0);
+    let side = (available.x - 36.0).min(available.y - 46.0).clamp(280.0, 650.0);
     let (outer, _response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
-    let board_rect = Rect::from_center_size(outer.center(), Vec2::splat(side));
-    let frame = board_rect.expand(6.0);
-    painter.rect_filled(frame.translate(Vec2::new(0.0, 3.0)), 8.0, Color32::from_black_alpha(70));
-    painter.rect_filled(frame, 8.0, palette.wood_board);
-    painter.rect_stroke(frame, 8.0, Stroke::new(2.0_f32, palette.board_frame));
+    let board_rect = Rect::from_center_size(outer.center() - Vec2::new(0.0, 6.0), Vec2::splat(side));
+    draw_3d_slab(&painter, board_rect.expand(6.0), 15.0, palette);
+    painter.rect_filled(board_rect, 6.0, palette.wood_board);
 
     let pad = side * 0.085;
     let grid = side - pad * 2.0;
@@ -391,100 +385,76 @@ pub fn render_go_board(
         closest.map(|(rc, _)| rc)
     };
 
-    // Grid lines.
     let line_s = Stroke::new(1.3_f32, palette.wood_line);
     for i in 0..GO_SIZE {
         painter.line_segment([inter(i, 0), inter(i, GO_SIZE - 1)], line_s);
         painter.line_segment([inter(0, i), inter(GO_SIZE - 1, i)], line_s);
     }
 
-    // Star points (hoshi).
     for &(r, c) in &[(2, 2), (2, 6), (6, 2), (6, 6), (4, 4)] {
         painter.circle_filled(inter(r, c), (step * 0.08).max(3.0), palette.wood_line);
     }
 
-    // Atari warning set.
     let atari = if show_coach_overlays {
         board.atari_stones()
     } else {
         Vec::new()
     };
 
-    // Draw stones.
     let stone_r = step * 0.44;
     for r in 0..GO_SIZE {
         for c in 0..GO_SIZE {
             let p = inter(r, c);
             if let Some(stone) = board.cells[r][c] {
-                painter.circle_filled(p + Vec2::new(1.5, 2.5), stone_r, Color32::from_black_alpha(75));
-                match stone {
-                    Stone::Black => {
-                        painter.circle(p, stone_r, Color32::from_rgb(28, 28, 32), Stroke::new(1.0_f32, Color32::BLACK));
-                        painter.circle_filled(
-                            p + Vec2::new(-stone_r * 0.25, -stone_r * 0.25),
-                            stone_r * 0.25,
-                            Color32::from_white_alpha(45),
-                        );
-                    }
-                    Stone::White => {
-                        painter.circle(
-                            p,
-                            stone_r,
-                            Color32::from_rgb(246, 244, 238),
-                            Stroke::new(1.2_f32, Color32::from_rgb(138, 134, 126)),
-                        );
-                    }
-                }
+                draw_tex_centered(&painter, sprites.stone_tex(stone).id(), p, step * 1.02);
                 if board.last_move == Some((r, c)) {
                     let dot_c = if stone == Stone::Black {
-                        Color32::from_rgb(242, 198, 72)
+                        Color32::from_rgb(245, 200, 74)
                     } else {
-                        Color32::from_rgb(212, 64, 60)
+                        Color32::from_rgb(214, 64, 60)
                     };
                     painter.circle_stroke(p, stone_r * 0.36, Stroke::new(2.2_f32, dot_c));
                 }
                 if atari.contains(&(r, c)) {
-                    painter.circle_stroke(p, stone_r * 1.04, Stroke::new(3.0_f32, Color32::from_rgb(245, 76, 56)));
-                } else if show_coach_overlays {
+                    painter.circle_stroke(p, stone_r * 1.02, Stroke::new(3.0_f32, Color32::from_rgb(245, 76, 56)));
+                } else if show_coach_overlays && board.last_move != Some((r, c)) {
                     let (_, libs) = board.group_and_liberties(r, c);
                     let badge_col = if stone == Stone::Black {
-                        Color32::from_white_alpha(170)
+                        Color32::from_white_alpha(190)
                     } else {
-                        Color32::from_black_alpha(160)
+                        Color32::from_black_alpha(170)
                     };
-                    if board.last_move != Some((r, c)) {
-                        painter.text(
-                            p,
-                            Align2::CENTER_CENTER,
-                            libs.len().to_string(),
-                            FontId::proportional((stone_r * 0.72).max(9.0)),
-                            badge_col,
-                        );
-                    }
+                    painter.text(
+                        p,
+                        Align2::CENTER_CENTER,
+                        libs.len().to_string(),
+                        FontId::proportional((stone_r * 0.72).max(9.0)),
+                        badge_col,
+                    );
                 }
             }
         }
     }
 
-    // Hover ghost stone preview.
+    // Translucent 3D ghost preview stone.
     if let Some((hr, hc)) = ui.input(|i| i.pointer.hover_pos()).and_then(pos_to_rc) {
         if board.cells[hr][hc].is_none() && board.ko_point != Some((hr, hc)) && !board.is_over() {
-            let ghost_col = match board.turn {
-                Stone::Black => Color32::from_rgba_unmultiplied(28, 28, 32, 120),
-                Stone::White => Color32::from_rgba_unmultiplied(246, 244, 238, 150),
-            };
-            painter.circle_filled(inter(hr, hc), stone_r, ghost_col);
+            let rect = Rect::from_center_size(inter(hr, hc), Vec2::splat(step * 1.02));
+            painter.image(
+                sprites.stone_tex(board.turn).id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::from_white_alpha(145),
+            );
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
     }
 
-    // Coach / Academy hint ring.
     if let Some((hr, hc)) = hint {
         painter.circle_stroke(inter(hr, hc), stone_r * 0.8, Stroke::new(3.5_f32, Color32::from_rgb(245, 196, 56)));
         painter.circle_filled(inter(hr, hc), stone_r * 0.25, Color32::from_rgb(46, 204, 113));
     }
 
-    // Ko marker.
     if let Some((kr, kc)) = board.ko_point {
         let kp = inter(kr, kc);
         painter.rect_stroke(
@@ -503,25 +473,24 @@ pub fn render_go_board(
 }
 
 // =============================================================================
-// GOMOKU 15x15 RENDERER (Instant Press + Ghost Preview)
+// GOMOKU 15x15 RENDERER (3D biconvex stones)
 // =============================================================================
 pub fn render_gomoku_board(
     ui: &mut egui::Ui,
     board: &GomokuBoard,
+    sprites: &Sprites3D,
     show_coach_overlays: bool,
     hint: Option<(usize, usize)>,
     palette: Palette,
 ) -> Option<(usize, usize)> {
     let available = ui.available_size();
-    let side = (available.x - 24.0).min(available.y - 24.0).clamp(300.0, 680.0);
+    let side = (available.x - 36.0).min(available.y - 46.0).clamp(300.0, 660.0);
     let (outer, _response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer);
 
-    let board_rect = Rect::from_center_size(outer.center(), Vec2::splat(side));
-    let frame = board_rect.expand(6.0);
-    painter.rect_filled(frame.translate(Vec2::new(0.0, 3.0)), 8.0, Color32::from_black_alpha(70));
-    painter.rect_filled(frame, 8.0, palette.wood_board);
-    painter.rect_stroke(frame, 8.0, Stroke::new(2.0_f32, palette.board_frame));
+    let board_rect = Rect::from_center_size(outer.center() - Vec2::new(0.0, 6.0), Vec2::splat(side));
+    draw_3d_slab(&painter, board_rect.expand(6.0), 15.0, palette);
+    painter.rect_filled(board_rect, 6.0, palette.wood_board);
 
     let pad = side * 0.055;
     let grid = side - pad * 2.0;
@@ -548,12 +517,10 @@ pub fn render_gomoku_board(
         painter.line_segment([inter(0, i), inter(GOMOKU_SIZE - 1, i)], line_s);
     }
 
-    // Standard 15x15 star points.
     for &(r, c) in &[(3, 3), (3, 11), (11, 3), (11, 11), (7, 7)] {
         painter.circle_filled(inter(r, c), (step * 0.11).max(2.5), palette.wood_line);
     }
 
-    // Threat warnings from opponent.
     if show_coach_overlays && matches!(board.status(), GomokuStatus::Ongoing) {
         for (tr, tc) in board.threat_points(board.turn.opposite()) {
             painter.circle_stroke(
@@ -564,7 +531,6 @@ pub fn render_gomoku_board(
         }
     }
 
-    // Stones.
     let stone_r = step * 0.44;
     for r in 0..GOMOKU_SIZE {
         for c in 0..GOMOKU_SIZE {
@@ -572,41 +538,36 @@ pub fn render_gomoku_board(
                 continue;
             };
             let p = inter(r, c);
-            painter.circle_filled(p + Vec2::new(1.0, 2.0), stone_r, Color32::from_black_alpha(70));
-            match stone {
-                GomokuStone::Black => {
-                    painter.circle(p, stone_r, Color32::from_rgb(26, 26, 30), Stroke::new(1.0_f32, Color32::BLACK));
-                }
-                GomokuStone::White => {
-                    painter.circle(
-                        p,
-                        stone_r,
-                        Color32::from_rgb(246, 244, 238),
-                        Stroke::new(1.0_f32, Color32::from_rgb(138, 134, 126)),
-                    );
-                }
-            }
+            let mapped = match stone {
+                GomokuStone::Black => Stone::Black,
+                GomokuStone::White => Stone::White,
+            };
+            draw_tex_centered(&painter, sprites.stone_tex(mapped).id(), p, step * 1.02);
             if board.last_move == Some((r, c)) {
-                painter.circle_filled(p, stone_r * 0.25, Color32::from_rgb(245, 196, 56));
+                painter.circle_filled(p, stone_r * 0.24, Color32::from_rgb(245, 196, 56));
             }
         }
     }
 
-    // Hover ghost stone preview.
     if matches!(board.status(), GomokuStatus::Ongoing) {
         if let Some((hr, hc)) = ui.input(|i| i.pointer.hover_pos()).and_then(pos_to_rc) {
             if board.cells[hr][hc].is_none() {
-                let ghost_col = match board.turn {
-                    GomokuStone::Black => Color32::from_rgba_unmultiplied(26, 26, 30, 120),
-                    GomokuStone::White => Color32::from_rgba_unmultiplied(246, 244, 238, 150),
+                let mapped = match board.turn {
+                    GomokuStone::Black => Stone::Black,
+                    GomokuStone::White => Stone::White,
                 };
-                painter.circle_filled(inter(hr, hc), stone_r, ghost_col);
+                let rect = Rect::from_center_size(inter(hr, hc), Vec2::splat(step * 1.02));
+                painter.image(
+                    sprites.stone_tex(mapped).id(),
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::from_white_alpha(145),
+                );
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
         }
     }
 
-    // Highlight winning 5-in-a-row line.
     if let GomokuStatus::Won { line, .. } = board.status() {
         painter.line_segment(
             [inter(line[0].0, line[0].1), inter(line[4].0, line[4].1)],
@@ -614,7 +575,6 @@ pub fn render_gomoku_board(
         );
     }
 
-    // Coach / Academy hint ring.
     if let Some((hr, hc)) = hint {
         painter.circle_stroke(inter(hr, hc), step * 0.42, Stroke::new(3.2_f32, Color32::from_rgb(245, 196, 56)));
     }

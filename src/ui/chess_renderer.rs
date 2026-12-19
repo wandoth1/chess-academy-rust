@@ -2,6 +2,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rec
 
 use crate::games::chess::ai;
 use crate::games::chess::board::{sq_file, sq_index, sq_rank, ChessMove, Color, Piece, PieceKind, Position};
+use crate::ui::sprites_3d::Sprites3D;
 use crate::ui::theme::Palette;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,9 +20,99 @@ pub enum ChessBoardAction {
     Cancel,
 }
 
+/// Invertible trapezoid projection supporting both 3D perspective and flat 2D boards.
+#[derive(Clone, Copy, Debug)]
+pub struct BoardProjection {
+    pub center_x: f32,
+    pub top_y: f32,
+    pub height: f32,
+    pub top_width: f32,
+    pub bot_width: f32,
+    pub perspective_k: f32, // 0.0 for flat 2D, ~0.14 for smooth 3D foreshortening
+}
+
+impl BoardProjection {
+    pub fn new_3d(center_x: f32, top_y: f32, bot_width: f32) -> Self {
+        Self {
+            center_x,
+            top_y,
+            height: bot_width * 0.78,
+            top_width: bot_width * 0.80,
+            bot_width,
+            perspective_k: 0.14,
+        }
+    }
+
+    pub fn new_2d(center_x: f32, top_y: f32, side: f32) -> Self {
+        Self {
+            center_x,
+            top_y,
+            height: side,
+            top_width: side,
+            bot_width: side,
+            perspective_k: 0.0,
+        }
+    }
+
+    /// Maps normalized board coordinates `(u, v)` in `[0, 1]^2` (top-left to bottom-right)
+    /// into screen pixels.
+    #[inline]
+    pub fn uv_to_screen(self, u: f32, v: f32) -> Pos2 {
+        let t = v * ((1.0 - self.perspective_k) + self.perspective_k * v);
+        let y = self.top_y + t * self.height;
+        let w = self.top_width + (self.bot_width - self.top_width) * t;
+        let x = self.center_x + (u - 0.5) * w;
+        Pos2::new(x, y)
+    }
+
+    /// Exact analytical inverse of `uv_to_screen` for pixel-accurate mouse picking & dragging.
+    #[inline]
+    pub fn screen_to_uv(self, p: Pos2) -> Option<(f32, f32)> {
+        let t = (p.y - self.top_y) / self.height;
+        if !(0.0..=1.0).contains(&t) {
+            return None;
+        }
+        let w = self.top_width + (self.bot_width - self.top_width) * t;
+        let u = (p.x - self.center_x) / w + 0.5;
+        if !(0.0..=1.0).contains(&u) {
+            return None;
+        }
+        let v = if self.perspective_k.abs() < 1e-6 {
+            t
+        } else {
+            let a = self.perspective_k;
+            let b = 1.0 - a;
+            let disc = (b * b + 4.0 * a * t).max(0.0).sqrt();
+            ((-b + disc) / (2.0 * a)).clamp(0.0, 1.0)
+        };
+        Some((u, v))
+    }
+
+    #[inline]
+    pub fn row_width(self, v: f32) -> f32 {
+        let t = v * ((1.0 - self.perspective_k) + self.perspective_k * v);
+        self.top_width + (self.bot_width - self.top_width) * t
+    }
+
+    pub fn sq_quad(self, visual_col: u8, visual_row: u8) -> [Pos2; 4] {
+        let u0 = visual_col as f32 / 8.0;
+        let u1 = (visual_col + 1) as f32 / 8.0;
+        let v0 = visual_row as f32 / 8.0;
+        let v1 = (visual_row + 1) as f32 / 8.0;
+        [
+            self.uv_to_screen(u0, v0),
+            self.uv_to_screen(u1, v0),
+            self.uv_to_screen(u1, v1),
+            self.uv_to_screen(u0, v1),
+        ]
+    }
+}
+
 pub struct ChessRenderOptions<'a> {
     pub pos: &'a Position,
     pub flipped: bool,
+    pub view_3d: bool,
+    pub sprites: &'a Sprites3D,
     pub selected_sq: Option<u8>,
     pub dragging_sq: Option<u8>,
     pub legal_targets: &'a [ChessMove],
@@ -34,60 +125,51 @@ pub struct ChessRenderOptions<'a> {
     pub palette: Palette,
 }
 
-/// Renders the Chess board with an evaluation bar beside it, supporting both
-/// drag-and-drop and click-to-move with cursor feedback.
+/// Renders the Chess board in luxury 3D perspective (or flat 2D) with sculpted SDF Staunton pieces,
+/// supporting both drag-and-drop and click-to-move with cursor feedback.
 pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> ChessBoardAction {
     let available = ui.available_size();
-    let eval_bar_w = 28.0;
-    let gap = 10.0;
-    let board_side = (available.x - eval_bar_w - gap - 20.0)
-        .min(available.y - 20.0)
-        .clamp(280.0, 680.0);
+    let eval_bar_w = 26.0;
+    let gap = 16.0;
+    let top_headroom = if opts.view_3d { 46.0 } else { 14.0 };
+    let slab_thickness = if opts.view_3d { 20.0 } else { 6.0 };
 
-    let total_w = eval_bar_w + gap + board_side;
-    let total_h = board_side;
-    let start_pad_x = ((available.x - total_w) * 0.5).max(0.0);
-    let start_pad_y = ((available.y - total_h) * 0.5).max(0.0);
+    let max_w = (available.x - eval_bar_w - gap - 48.0).clamp(280.0, 740.0);
+    let max_h = (available.y - top_headroom - slab_thickness - 36.0).clamp(240.0, 680.0);
+
+    let (proj, bar_top, bar_height) = if opts.view_3d {
+        let bot_w = max_w.min(max_h / 0.78);
+        let h = bot_w * 0.78;
+        let center_x = ui.min_rect().left() + eval_bar_w + gap + (available.x - eval_bar_w - gap) * 0.5;
+        let top_y = ui.min_rect().top() + top_headroom + ((available.y - top_headroom - slab_thickness - h) * 0.5).max(0.0);
+        (BoardProjection::new_3d(center_x, top_y, bot_w), top_y, h)
+    } else {
+        let side = max_w.min(max_h);
+        let center_x = ui.min_rect().left() + eval_bar_w + gap + (available.x - eval_bar_w - gap) * 0.5;
+        let top_y = ui.min_rect().top() + ((available.y - side) * 0.5).max(0.0);
+        (BoardProjection::new_2d(center_x, top_y, side), top_y, side)
+    };
 
     let (outer_rect, response) = ui.allocate_exact_size(available, Sense::click_and_drag());
     let painter = ui.painter_at(outer_rect);
 
-    let bar_rect = Rect::from_min_size(
-        Pos2::new(outer_rect.left() + start_pad_x, outer_rect.top() + start_pad_y),
-        Vec2::new(eval_bar_w, board_side),
-    );
+    // Sleek vertical evaluation bar beside the board.
+    let bar_x = (proj.center_x - proj.bot_width * 0.5 - gap - eval_bar_w - 14.0).max(outer_rect.left() + 4.0);
+    let bar_rect = Rect::from_min_size(Pos2::new(bar_x, bar_top), Vec2::new(eval_bar_w, bar_height));
     draw_eval_bar(&painter, bar_rect, opts.eval_white_cp, opts.flipped, opts.palette);
 
-    let board_rect = Rect::from_min_size(
-        Pos2::new(bar_rect.right() + gap, bar_rect.top()),
-        Vec2::new(board_side, board_side),
-    );
-
-    // Outer wooden frame with subtle drop shadow.
-    let frame_rect = board_rect.expand(8.0);
-    painter.rect_filled(frame_rect.translate(Vec2::new(0.0, 3.0)), 8.0, Color32::from_black_alpha(70));
-    painter.rect_filled(frame_rect, 8.0, opts.palette.board_frame);
-    painter.rect_stroke(frame_rect, 8.0, Stroke::new(1.5_f32, opts.palette.border));
-
-    let sq_size = board_side / 8.0;
-
-    let sq_to_rect = |sq: u8| -> Rect {
+    let sq_to_visual = |sq: u8| -> (u8, u8) {
         let f = sq_file(sq);
         let r = sq_rank(sq);
         let col = if opts.flipped { 7 - f } else { f };
         let row = if opts.flipped { r } else { 7 - r };
-        Rect::from_min_size(
-            Pos2::new(board_rect.left() + col as f32 * sq_size, board_rect.top() + row as f32 * sq_size),
-            Vec2::splat(sq_size),
-        )
+        (col, row)
     };
 
     let pos_to_sq = |pos: Pos2| -> Option<u8> {
-        if !board_rect.contains(pos) {
-            return None;
-        }
-        let col = ((pos.x - board_rect.left()) / sq_size).floor().clamp(0.0, 7.0) as u8;
-        let row = ((pos.y - board_rect.top()) / sq_size).floor().clamp(0.0, 7.0) as u8;
+        let (u, v) = proj.screen_to_uv(pos)?;
+        let col = (u * 8.0).floor().clamp(0.0, 7.0) as u8;
+        let row = (v * 8.0).floor().clamp(0.0, 7.0) as u8;
         let file = if opts.flipped { 7 - col } else { col };
         let rank = if opts.flipped { row } else { 7 - row };
         Some(sq_index(file, rank))
@@ -96,95 +178,137 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
     let hover_sq = pointer_pos.and_then(pos_to_sq);
 
+    // Draw luxury beveled 3D board slab & ambient desk drop shadow.
+    let pad_u = 0.042;
+    let pad_v = if opts.view_3d { 0.052 } else { 0.032 };
+    let tl = proj.uv_to_screen(-pad_u, -pad_v);
+    let tr = proj.uv_to_screen(1.0 + pad_u, -pad_v);
+    let br = proj.uv_to_screen(1.0 + pad_u, 1.0 + pad_v);
+    let bl = proj.uv_to_screen(-pad_u, 1.0 + pad_v);
+
+    // Multi-layer soft ambient desk shadow.
+    for (dy, ex, alpha) in [(slab_thickness + 16.0, 14.0, 40), (slab_thickness + 8.0, 6.0, 58)] {
+        let s = vec![
+            tl + Vec2::new(-ex, dy * 0.55),
+            tr + Vec2::new(ex, dy * 0.55),
+            br + Vec2::new(ex, dy),
+            bl + Vec2::new(-ex, dy),
+        ];
+        painter.add(Shape::convex_polygon(s, Color32::from_black_alpha(alpha), Stroke::NONE));
+    }
+
+    // 3D front slab thickness face.
+    let front_face = vec![
+        bl,
+        br,
+        br + Vec2::new(0.0, slab_thickness),
+        bl + Vec2::new(0.0, slab_thickness),
+    ];
+    painter.add(Shape::convex_polygon(
+        front_face,
+        opts.palette.slab_front,
+        Stroke::new(1.0_f32, Color32::from_black_alpha(120)),
+    ));
+    // Subtle underside bevel highlight along the front edge.
+    painter.line_segment(
+        [bl + Vec2::new(0.0, 1.0), br + Vec2::new(0.0, 1.0)],
+        Stroke::new(1.5_f32, Color32::from_white_alpha(38)),
+    );
+
+    // Outer frame top face.
+    painter.add(Shape::convex_polygon(
+        vec![tl, tr, br, bl],
+        opts.palette.board_frame,
+        Stroke::new(1.5_f32, opts.palette.border),
+    ));
+
+    // Inner inlaid thin brass/accent groove around the 64 squares.
+    let in_tl = proj.uv_to_screen(-0.005, -0.005);
+    let in_tr = proj.uv_to_screen(1.005, -0.005);
+    let in_br = proj.uv_to_screen(1.005, 1.005);
+    let in_bl = proj.uv_to_screen(-0.005, 1.005);
+    painter.add(Shape::closed_line(
+        vec![in_tl, in_tr, in_br, in_bl],
+        Stroke::new(1.5_f32, opts.palette.accent.linear_multiply(0.55)),
+    ));
+
     let check_king_sq = if opts.pos.is_in_check(opts.pos.side_to_move) {
         opts.pos.king_square(opts.pos.side_to_move)
     } else {
         None
     };
 
-    // Draw squares & highlights.
-    for r in 0..8u8 {
-        for f in 0..8u8 {
-            let sq = sq_index(f, r);
-            let rect = sq_to_rect(sq);
-            let is_light = (f + r) % 2 == 1;
-            painter.rect_filled(rect, 0.0, if is_light { opts.palette.light_sq } else { opts.palette.dark_sq });
+    // Draw all 64 board squares with subtle studio lighting gradient.
+    for vrow in 0..8u8 {
+        let depth_shade = (vrow as f32 / 7.0) * 0.08; // slightly warmer/brighter toward front
+        for vcol in 0..8u8 {
+            let file = if opts.flipped { 7 - vcol } else { vcol };
+            let rank = if opts.flipped { vrow } else { 7 - vrow };
+            let sq = sq_index(file, rank);
+            let q = proj.sq_quad(vcol, vrow);
+            let is_light = (file + rank) % 2 == 1;
+            let base = if is_light { opts.palette.light_sq } else { opts.palette.dark_sq };
+            let col = brighten(base, depth_shade - 0.04);
+
+            painter.add(Shape::convex_polygon(q.to_vec(), col, Stroke::NONE));
 
             if let Some((lf, lt)) = opts.last_move {
                 if sq == lf || sq == lt {
-                    painter.rect_filled(rect, 0.0, opts.palette.last_move);
+                    painter.add(Shape::convex_polygon(q.to_vec(), opts.palette.last_move, Stroke::NONE));
                 }
             }
             if opts.selected_sq == Some(sq) {
-                painter.rect_filled(rect, 0.0, opts.palette.selected);
+                painter.add(Shape::convex_polygon(q.to_vec(), opts.palette.selected, Stroke::NONE));
             }
             if check_king_sq == Some(sq) {
-                painter.circle_filled(
-                    rect.center(),
-                    sq_size * 0.48,
-                    Color32::from_rgba_unmultiplied(235, 52, 52, 160),
-                );
+                let c = quad_center(&q);
+                let rx = (q[2].x - q[3].x) * 0.44;
+                painter.circle_filled(c, rx, Color32::from_rgba_unmultiplied(235, 52, 52, 165));
             }
-
-            // Hanging piece warning ring.
             if opts.hanging_squares.contains(&sq) {
-                painter.rect_stroke(
-                    rect.shrink(3.0),
-                    4.0,
-                    Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(245, 130, 32, 220)),
-                );
+                painter.add(Shape::closed_line(
+                    q.to_vec(),
+                    Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(245, 130, 32, 230)),
+                ));
             }
-
-            // Subtle hover border for clear mouse targeting.
             if opts.interactive && hover_sq == Some(sq) {
-                let hover_color = if opts.dragging_sq.is_some() {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 190)
+                let hcol = if opts.dragging_sq.is_some() {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 210)
                 } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 110)
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 120)
                 };
-                painter.rect_stroke(rect.shrink(2.0), 3.0, Stroke::new(2.5_f32, hover_color));
-            }
-
-            // Rank & file coordinates inside border squares.
-            let coord_color = if is_light {
-                opts.palette.dark_sq
-            } else {
-                opts.palette.light_sq
-            };
-            let visual_col = if opts.flipped { 7 - f } else { f };
-            let visual_row = if opts.flipped { r } else { 7 - r };
-            if visual_col == 0 {
-                painter.text(
-                    Pos2::new(rect.left() + 3.0, rect.top() + 2.0),
-                    Align2::LEFT_TOP,
-                    (b'1' + r) as char,
-                    FontId::proportional((sq_size * 0.19).max(10.0)),
-                    coord_color,
-                );
-            }
-            if visual_row == 7 {
-                painter.text(
-                    Pos2::new(rect.right() - 3.0, rect.bottom() - 2.0),
-                    Align2::RIGHT_BOTTOM,
-                    (b'a' + f) as char,
-                    FontId::proportional((sq_size * 0.19).max(10.0)),
-                    coord_color,
-                );
+                painter.add(Shape::closed_line(q.to_vec(), Stroke::new(2.2_f32, hcol)));
             }
         }
     }
 
-    // Draw pieces (custom crisp vector Staunton silhouettes), skipping the piece currently being dragged.
-    for sq in 0..64u8 {
-        if opts.dragging_sq == Some(sq) {
-            continue;
-        }
-        if let Some(piece) = opts.pos.piece_at(sq) {
-            draw_chess_piece(&painter, sq_to_rect(sq), piece);
-        }
+    // Coordinates neatly embedded into the beveled outer frame.
+    let coord_col = opts.palette.muted;
+    for i in 0..8u8 {
+        let rank_num = if opts.flipped { i } else { 7 - i };
+        let v_mid = (i as f32 + 0.5) / 8.0;
+        let left_p = proj.uv_to_screen(-pad_u * 0.55, v_mid);
+        painter.text(
+            left_p,
+            Align2::CENTER_CENTER,
+            (b'1' + rank_num) as char,
+            FontId::proportional(11.5),
+            coord_col,
+        );
+
+        let file_idx = if opts.flipped { 7 - i } else { i };
+        let u_mid = (i as f32 + 0.5) / 8.0;
+        let bot_p = proj.uv_to_screen(u_mid, 1.0 + pad_v * 0.52);
+        painter.text(
+            bot_p,
+            Align2::CENTER_CENTER,
+            (b'a' + file_idx) as char,
+            FontId::proportional(11.5),
+            coord_col,
+        );
     }
 
-    // Draw legal target dots (color-coded safe vs attacked for didactic clarity!).
+    // Draw legal-move target indicators directly on the board surface beneath pieces.
     if opts.selected_sq.is_some() {
         let mut drawn = [false; 64];
         for mv in opts.legal_targets {
@@ -192,48 +316,103 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
                 continue;
             }
             drawn[mv.to as usize] = true;
-            let rect = sq_to_rect(mv.to);
+            let (vc, vr) = sq_to_visual(mv.to);
+            let q = proj.sq_quad(vc, vr);
+            let c = quad_center(&q);
+            let sq_w = q[2].x - q[3].x;
             let is_capture = opts.pos.piece_at(mv.to).is_some() || mv.is_en_passant;
 
             let dot_color = if opts.show_safe_dots {
                 let after = opts.pos.make_move_unchecked(*mv);
                 let attacked = after.square_attacked_by(mv.to, after.side_to_move);
                 if attacked {
-                    Color32::from_rgba_unmultiplied(230, 72, 62, 200) // red = attacked
+                    Color32::from_rgba_unmultiplied(238, 76, 66, 210)
                 } else {
-                    Color32::from_rgba_unmultiplied(46, 194, 112, 205) // green = safe
+                    Color32::from_rgba_unmultiplied(46, 208, 124, 215)
                 }
             } else {
-                Color32::from_rgba_unmultiplied(30, 30, 30, 120)
+                Color32::from_rgba_unmultiplied(24, 24, 28, 130)
             };
 
             if is_capture {
-                painter.circle_stroke(rect.center(), sq_size * 0.42, Stroke::new(4.0_f32, dot_color));
+                painter.circle_stroke(c, sq_w * 0.40, Stroke::new(3.8_f32, dot_color));
             } else {
-                painter.circle_filled(rect.center(), sq_size * 0.16, dot_color);
+                painter.circle_filled(c, sq_w * 0.16, dot_color);
+                painter.circle_stroke(c, sq_w * 0.16, Stroke::new(1.0_f32, Color32::from_black_alpha(70)));
             }
         }
     }
 
-    // Draw tactical / coaching / academy guide arrows on top.
-    for &(from, to, kind) in opts.arrows {
-        let color = match kind {
-            ArrowKind::CoachBest => Color32::from_rgba_unmultiplied(46, 204, 113, 210),
-            ArrowKind::Threat => Color32::from_rgba_unmultiplied(235, 77, 75, 205),
-            ArrowKind::AcademyGuide => Color32::from_rgba_unmultiplied(245, 196, 56, 230),
+    // Draw 3D sculpted Staunton pieces BACK-TO-FRONT so front pieces overlap naturally.
+    for vrow in 0..8u8 {
+        let v_base = (vrow as f32 + 0.78) / 8.0;
+        let row_sq_w = proj.row_width(v_base) / 8.0;
+        let piece_size = if opts.view_3d {
+            row_sq_w * 1.40
+        } else {
+            row_sq_w * 1.12
         };
-        draw_arrow(&painter, sq_to_rect(from).center(), sq_to_rect(to).center(), sq_size * 0.14, color);
-    }
 
-    // Draw dragged piece floating smoothly under the mouse cursor on top of everything.
-    if let (Some(drag_sq), Some(p)) = (opts.dragging_sq, pointer_pos) {
-        if let Some(piece) = opts.pos.piece_at(drag_sq) {
-            let drag_rect = Rect::from_center_size(p, Vec2::splat(sq_size * 1.12));
-            draw_chess_piece(&painter, drag_rect, piece);
+        for vcol in 0..8u8 {
+            let file = if opts.flipped { 7 - vcol } else { vcol };
+            let rank = if opts.flipped { vrow } else { 7 - vrow };
+            let sq = sq_index(file, rank);
+            if opts.dragging_sq == Some(sq) {
+                continue;
+            }
+            if let Some(piece) = opts.pos.piece_at(sq) {
+                let u_mid = (vcol as f32 + 0.5) / 8.0;
+                let anchor = proj.uv_to_screen(u_mid, v_base);
+                let rect = Rect::from_min_size(
+                    Pos2::new(anchor.x - piece_size * 0.5, anchor.y - piece_size * 0.87),
+                    Vec2::splat(piece_size),
+                );
+                let tex = opts.sprites.chess_tex(piece);
+                painter.image(
+                    tex.id(),
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
         }
     }
 
-    // Update mouse cursor icon for tactile feedback.
+    // Draw Coach / Threat / Academy guide arrows on top of the board.
+    for &(from, to, kind) in opts.arrows {
+        let (fc, fr) = sq_to_visual(from);
+        let (tc, tr) = sq_to_visual(to);
+        let p_from = proj.uv_to_screen((fc as f32 + 0.5) / 8.0, (fr as f32 + 0.5) / 8.0);
+        let p_to = proj.uv_to_screen((tc as f32 + 0.5) / 8.0, (tr as f32 + 0.5) / 8.0);
+        let w = (proj.bot_width / 8.0) * 0.13;
+        let color = match kind {
+            ArrowKind::CoachBest => Color32::from_rgba_unmultiplied(46, 214, 120, 215),
+            ArrowKind::Threat => Color32::from_rgba_unmultiplied(238, 76, 72, 210),
+            ArrowKind::AcademyGuide => Color32::from_rgba_unmultiplied(248, 200, 58, 235),
+        };
+        draw_arrow(&painter, p_from, p_to, w, color);
+    }
+
+    // Elevated floating 3D piece while dragging with the mouse.
+    if let (Some(drag_sq), Some(p)) = (opts.dragging_sq, pointer_pos) {
+        if let Some(piece) = opts.pos.piece_at(drag_sq) {
+            let drag_size = (proj.bot_width / 8.0) * if opts.view_3d { 1.48 } else { 1.18 };
+            // Soft floating shadow below cursor.
+            painter.circle_filled(p + Vec2::new(0.0, 14.0), drag_size * 0.24, Color32::from_black_alpha(65));
+            let rect = Rect::from_min_size(
+                Pos2::new(p.x - drag_size * 0.5, p.y - drag_size * 0.62),
+                Vec2::splat(drag_size),
+            );
+            painter.image(
+                opts.sprites.chess_tex(piece).id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+
+    // Cursor feedback.
     if opts.interactive {
         if opts.dragging_sq.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -252,7 +431,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
         }
     }
 
-    // Handle press / release / right-click cancel for both drag-and-drop and click-to-move.
+    // Pointer actions (drag-and-drop + click-to-move + right-click cancel).
     if opts.interactive {
         let (primary_pressed, primary_released, secondary_pressed) = ui.input(|i| {
             (
@@ -282,29 +461,45 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
     ChessBoardAction::None
 }
 
+#[inline]
+fn quad_center(q: &[Pos2; 4]) -> Pos2 {
+    Pos2::new(
+        (q[0].x + q[1].x + q[2].x + q[3].x) * 0.25,
+        (q[0].y + q[1].y + q[2].y + q[3].y) * 0.25,
+    )
+}
+
+#[inline]
+fn brighten(c: Color32, delta: f32) -> Color32 {
+    let shift = (delta * 255.0) as i32;
+    Color32::from_rgb(
+        (c.r() as i32 + shift).clamp(0, 255) as u8,
+        (c.g() as i32 + shift).clamp(0, 255) as u8,
+        (c.b() as i32 + shift).clamp(0, 255) as u8,
+    )
+}
+
 fn draw_eval_bar(painter: &Painter, rect: Rect, eval_white_cp: i32, flipped: bool, palette: Palette) {
-    // Clamp evaluation visually to [-8, +8] pawns using smooth tanh.
-    let norm = (eval_white_cp as f32 / 400.0).tanh(); // -1..+1
+    let norm = (eval_white_cp as f32 / 400.0).tanh();
     let white_frac = (0.5 + norm * 0.46).clamp(0.04, 0.96);
 
-    let white_col = Color32::from_rgb(242, 240, 234);
-    let black_col = Color32::from_rgb(42, 42, 46);
+    let white_col = Color32::from_rgb(244, 240, 232);
+    let black_col = Color32::from_rgb(36, 38, 44);
 
-    painter.rect_filled(rect, 5.0, black_col);
+    painter.rect_filled(rect, 6.0, black_col);
     let white_h = rect.height() * white_frac;
     let white_rect = if flipped {
         Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + white_h))
     } else {
         Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - white_h), rect.max)
     };
-    painter.rect_filled(white_rect, 4.0, white_col);
-    painter.rect_stroke(rect, 5.0, Stroke::new(1.0, palette.border));
+    painter.rect_filled(white_rect, 5.0, white_col);
+    painter.rect_stroke(rect, 6.0, Stroke::new(1.0_f32, palette.border));
 
-    // Midline mark.
     let mid_y = rect.center().y;
     painter.line_segment(
         [Pos2::new(rect.left(), mid_y), Pos2::new(rect.right(), mid_y)],
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(128, 128, 128, 140)),
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(128, 128, 128, 140)),
     );
 
     let label = ai::format_eval_score(eval_white_cp);
@@ -331,221 +526,29 @@ fn draw_arrow(painter: &Painter, from: Pos2, to: Pos2, width: f32, color: Color3
     }
     let u = dir / len;
     let perp = Vec2::new(-u.y, u.x);
-    let head_len = width * 2.7;
-    let head_w = width * 1.9;
+    let head_len = width * 2.6;
+    let head_w = width * 1.85;
     let shaft_end = to - u * head_len;
 
-    let p1 = from + perp * (width * 0.5);
-    let p2 = from - perp * (width * 0.5);
-    let p3 = shaft_end - perp * (width * 0.5);
+    let p1 = from + perp * (width * 0.48);
+    let p2 = from - perp * (width * 0.48);
+    let p3 = shaft_end - perp * (width * 0.48);
     let p4 = shaft_end - perp * head_w;
     let p5 = to;
     let p6 = shaft_end + perp * head_w;
-    let p7 = shaft_end + perp * (width * 0.5);
+    let p7 = shaft_end + perp * (width * 0.48);
 
     painter.add(Shape::convex_polygon(vec![p1, p2, p3, p7], color, Stroke::NONE));
     painter.add(Shape::convex_polygon(vec![p4, p5, p6], color, Stroke::NONE));
 }
 
-/// Custom vector Staunton-inspired chess piece renderer (crisp on every OS, zero font issues).
-pub fn draw_chess_piece(painter: &Painter, rect: Rect, piece: Piece) {
-    let s = rect.width().min(rect.height());
-    let c = rect.center();
-    let (fill, outline, detail) = match piece.color {
-        Color::White => (
-            Color32::from_rgb(248, 244, 234),
-            Color32::from_rgb(42, 34, 28),
-            Color32::from_rgb(175, 160, 140),
-        ),
-        Color::Black => (
-            Color32::from_rgb(38, 36, 40),
-            Color32::from_rgb(218, 206, 186),
-            Color32::from_rgb(120, 114, 122),
-        ),
-    };
-    let stroke = Stroke::new((s * 0.032).max(1.2), outline);
-
-    // Coordinate helper relative to center in [-0.5, +0.5] units.
-    let pt = |x: f32, y: f32| Pos2::new(c.x + x * s, c.y + y * s);
-
-    // Ground drop shadow.
-    painter.circle_filled(pt(0.0, 0.36), s * 0.24, Color32::from_black_alpha(40));
-
-    match piece.kind {
-        PieceKind::Pawn => {
-            // Base
-            let base = vec![
-                pt(-0.26, 0.36),
-                pt(0.26, 0.36),
-                pt(0.22, 0.24),
-                pt(-0.22, 0.24),
-            ];
-            painter.add(Shape::convex_polygon(base, fill, stroke));
-            // Body
-            let body = vec![
-                pt(-0.17, 0.24),
-                pt(0.17, 0.24),
-                pt(0.09, -0.02),
-                pt(-0.09, -0.02),
-            ];
-            painter.add(Shape::convex_polygon(body, fill, stroke));
-            // Collar
-            painter.rect_filled(
-                Rect::from_center_size(pt(0.0, -0.04), Vec2::new(s * 0.26, s * 0.065)),
-                s * 0.03,
-                fill,
-            );
-            painter.rect_stroke(
-                Rect::from_center_size(pt(0.0, -0.04), Vec2::new(s * 0.26, s * 0.065)),
-                s * 0.03,
-                stroke,
-            );
-            // Head
-            painter.circle(pt(0.0, -0.20), s * 0.145, fill, stroke);
-        }
-        PieceKind::Rook => {
-            let base = vec![
-                pt(-0.30, 0.36),
-                pt(0.30, 0.36),
-                pt(0.24, 0.22),
-                pt(-0.24, 0.22),
-            ];
-            painter.add(Shape::convex_polygon(base, fill, stroke));
-            let body = vec![
-                pt(-0.20, 0.22),
-                pt(0.20, 0.22),
-                pt(0.18, -0.14),
-                pt(-0.18, -0.14),
-            ];
-            painter.add(Shape::convex_polygon(body, fill, stroke));
-            // Battlements
-            let top = Rect::from_min_max(pt(-0.24, -0.25), pt(0.24, -0.12));
-            painter.rect_filled(top, 2.0, fill);
-            painter.rect_stroke(top, 2.0, stroke);
-            for cx in [-0.18_f32, 0.0, 0.18] {
-                let merlon = Rect::from_center_size(pt(cx, -0.30), Vec2::new(s * 0.11, s * 0.12));
-                painter.rect_filled(merlon, 1.5, fill);
-                painter.rect_stroke(merlon, 1.5, stroke);
-            }
-            painter.line_segment([pt(-0.16, 0.06), pt(0.16, 0.06)], Stroke::new(1.5, detail));
-        }
-        PieceKind::Knight => {
-            let base = vec![
-                pt(-0.30, 0.36),
-                pt(0.30, 0.36),
-                pt(0.24, 0.22),
-                pt(-0.24, 0.22),
-            ];
-            painter.add(Shape::convex_polygon(base, fill, stroke));
-            // Horse silhouette polygon.
-            let horse = vec![
-                pt(-0.20, 0.22),
-                pt(0.20, 0.22),
-                pt(0.18, -0.02),
-                pt(0.24, -0.18),
-                pt(0.12, -0.32),
-                pt(-0.02, -0.34),
-                pt(-0.08, -0.40),
-                pt(-0.14, -0.28),
-                pt(-0.28, -0.14),
-                pt(-0.26, -0.02),
-                pt(-0.10, -0.04),
-                pt(-0.08, 0.06),
-            ];
-            painter.add(Shape::Path(egui::epaint::PathShape {
-                points: horse,
-                closed: true,
-                fill,
-                stroke: stroke.into(),
-            }));
-            // Eye
-            painter.circle_filled(pt(-0.08, -0.20), s * 0.032, outline);
-        }
-        PieceKind::Bishop => {
-            let base = vec![
-                pt(-0.29, 0.36),
-                pt(0.29, 0.36),
-                pt(0.22, 0.22),
-                pt(-0.22, 0.22),
-            ];
-            painter.add(Shape::convex_polygon(base, fill, stroke));
-            let body = vec![
-                pt(-0.17, 0.22),
-                pt(0.17, 0.22),
-                pt(0.11, 0.02),
-                pt(-0.11, 0.02),
-            ];
-            painter.add(Shape::convex_polygon(body, fill, stroke));
-            // Mitre head
-            let mitre = vec![
-                pt(0.0, -0.32),
-                pt(0.18, -0.08),
-                pt(0.11, 0.06),
-                pt(-0.11, 0.06),
-                pt(-0.18, -0.08),
-            ];
-            painter.add(Shape::convex_polygon(mitre, fill, stroke));
-            // Top finial
-            painter.circle(pt(0.0, -0.36), s * 0.055, fill, stroke);
-            // Diagonal slit
-            painter.line_segment([pt(-0.06, -0.12), pt(0.08, -0.20)], Stroke::new(s * 0.032, outline));
-        }
-        PieceKind::Queen => {
-            let base = vec![
-                pt(-0.32, 0.36),
-                pt(0.32, 0.36),
-                pt(0.25, 0.22),
-                pt(-0.25, 0.22),
-            ];
-            painter.add(Shape::convex_polygon(base, fill, stroke));
-            // 5-point crown body
-            let crown = vec![
-                pt(-0.24, 0.22),
-                pt(0.24, 0.22),
-                pt(0.32, -0.22),
-                pt(0.14, -0.04),
-                pt(0.12, -0.30),
-                pt(0.0, -0.08),
-                pt(-0.12, -0.30),
-                pt(-0.14, -0.04),
-                pt(-0.32, -0.22),
-            ];
-            painter.add(Shape::Path(egui::epaint::PathShape {
-                points: crown,
-                closed: true,
-                fill,
-                stroke: stroke.into(),
-            }));
-            for (px, py) in [(-0.32, -0.25), (-0.12, -0.33), (0.0, -0.14), (0.12, -0.33), (0.32, -0.25)] {
-                painter.circle(pt(px, py), s * 0.042, fill, stroke);
-            }
-            painter.line_segment([pt(-0.20, 0.14), pt(0.20, 0.14)], Stroke::new(1.5, detail));
-        }
-        PieceKind::King => {
-            let base = vec![
-                pt(-0.32, 0.36),
-                pt(0.32, 0.36),
-                pt(0.25, 0.22),
-                pt(-0.25, 0.22),
-            ];
-            painter.add(Shape::convex_polygon(base, fill, stroke));
-            let body = vec![
-                pt(-0.22, 0.22),
-                pt(0.22, 0.22),
-                pt(0.28, -0.08),
-                pt(0.10, -0.20),
-                pt(-0.10, -0.20),
-                pt(-0.28, -0.08),
-            ];
-            painter.add(Shape::convex_polygon(body, fill, stroke));
-            // Cross on top
-            let cross_s = Stroke::new((s * 0.065).max(2.0), outline);
-            painter.line_segment([pt(0.0, -0.20), pt(0.0, -0.40)], cross_s);
-            painter.line_segment([pt(-0.09, -0.32), pt(0.09, -0.32)], cross_s);
-            let inner_s = Stroke::new((s * 0.028).max(1.0), fill);
-            painter.line_segment([pt(0.0, -0.22), pt(0.0, -0.38)], inner_s);
-            painter.line_segment([pt(-0.07, -0.32), pt(0.07, -0.32)], inner_s);
-            painter.line_segment([pt(-0.18, 0.08), pt(0.18, 0.08)], Stroke::new(1.5, detail));
-        }
-    }
+/// Draws a miniature 3D Staunton icon inside UI dialogs (such as pawn promotion picker).
+pub fn draw_piece_preview(painter: &Painter, sprites: &Sprites3D, rect: Rect, color: Color, kind: PieceKind) {
+    let tex = sprites.chess_tex(Piece::new(color, kind));
+    painter.image(
+        tex.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
 }

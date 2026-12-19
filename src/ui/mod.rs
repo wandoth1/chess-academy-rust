@@ -1,5 +1,6 @@
 pub mod board_renderers;
 pub mod chess_renderer;
+pub mod sprites_3d;
 pub mod theme;
 
 use std::collections::HashSet;
@@ -19,7 +20,8 @@ use crate::games::gomoku::{gomoku_lessons, GomokuBoard, GomokuStatus, GomokuSton
 use crate::games::{AppMode, Difficulty, GameKind};
 use crate::i18n::{Lang, UiText};
 use crate::ui::board_renderers::BoardPointerAction;
-use crate::ui::chess_renderer::{render_chess_board, ArrowKind, ChessBoardAction, ChessRenderOptions};
+use crate::ui::chess_renderer::{draw_piece_preview, render_chess_board, ArrowKind, ChessBoardAction, ChessRenderOptions};
+use crate::ui::sprites_3d::Sprites3D;
 use crate::ui::theme::ThemeKind;
 
 type SavedChessPlay = (
@@ -41,6 +43,8 @@ pub struct ChessAcademyApp {
     difficulty: Difficulty,
     show_coach_overlays: bool,
     show_safe_dots: bool,
+    view_3d: bool,
+    sprites: Option<Sprites3D>,
 
     // --- Chess state ---
     chess_pos: Position,
@@ -122,6 +126,8 @@ impl ChessAcademyApp {
             difficulty: Difficulty::Club,
             show_coach_overlays: true,
             show_safe_dots: true,
+            view_3d: true,
+            sprites: None,
 
             chess_pos: Position::starting(),
             chess_undo: Vec::new(),
@@ -748,6 +754,9 @@ impl ChessAcademyApp {
 impl eframe::App for ChessAcademyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chess_ai(ctx);
+        if self.sprites.is_none() {
+            self.sprites = Some(Sprites3D::bake(ctx));
+        }
 
         let palette = self.theme.palette();
         let mut visuals = if palette.is_dark {
@@ -759,7 +768,7 @@ impl eframe::App for ChessAcademyApp {
         visuals.window_fill = palette.card;
         visuals.override_text_color = Some(palette.text);
         visuals.widgets.inactive.bg_fill = palette.card;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border);
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, palette.border);
         visuals.widgets.hovered.bg_fill = palette.accent.linear_multiply(0.32);
         visuals.selection.bg_fill = palette.accent;
         ctx.set_visuals(visuals);
@@ -770,7 +779,7 @@ impl eframe::App for ChessAcademyApp {
                 egui::Frame::none()
                     .fill(palette.panel)
                     .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                    .stroke(Stroke::new(1.0, palette.border)),
+                    .stroke(Stroke::new(1.0_f32, palette.border)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -835,6 +844,16 @@ impl eframe::App for ChessAcademyApp {
                                 }
                             });
 
+                        // 3D / 2D board view toggle.
+                        let view_label = if self.view_3d {
+                            UiText::VIEW_3D.get(self.lang)
+                        } else {
+                            UiText::VIEW_2D.get(self.lang)
+                        };
+                        if ui.selectable_label(self.view_3d, view_label).clicked() {
+                            self.view_3d = !self.view_3d;
+                        }
+
                         // Difficulty switcher (Play mode).
                         if self.mode == AppMode::PlayVsAi {
                             egui::ComboBox::from_id_salt("diff_select")
@@ -859,7 +878,7 @@ impl eframe::App for ChessAcademyApp {
                 egui::Frame::none()
                     .fill(palette.panel)
                     .inner_margin(egui::Margin::same(14.0))
-                    .stroke(Stroke::new(1.0, palette.border)),
+                    .stroke(Stroke::new(1.0_f32, palette.border)),
             )
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -874,9 +893,17 @@ impl eframe::App for ChessAcademyApp {
             });
 
         // Central Board Canvas.
+        let mut pending_chess_action = ChessBoardAction::None;
+        let mut pending_promo_mv: Option<ChessMove> = None;
+        let mut pending_chk_action = BoardPointerAction::None;
+        let mut pending_cc_action = BoardPointerAction::None;
+        let mut pending_go_click: Option<(usize, usize)> = None;
+        let mut pending_gm_click: Option<(usize, usize)> = None;
+
         egui::CentralPanel::default()
             .frame(egui::Frame::none().fill(palette.bg).inner_margin(egui::Margin::same(10.0)))
             .show(ctx, |ui| {
+                let sprites = self.sprites.as_ref().expect("sprites baked");
                 match self.game {
                     GameKind::Chess => {
                         let legal_targets: Vec<ChessMove> = self
@@ -913,11 +940,13 @@ impl eframe::App for ChessAcademyApp {
                             }
                         }
 
-                        let action = render_chess_board(
+                        pending_chess_action = render_chess_board(
                             ui,
                             &ChessRenderOptions {
                                 pos: &self.chess_pos,
                                 flipped: self.chess_flipped,
+                                view_3d: self.view_3d,
+                                sprites,
                                 selected_sq: self.chess_selected,
                                 dragging_sq: self.chess_dragging,
                                 legal_targets: &legal_targets,
@@ -930,10 +959,10 @@ impl eframe::App for ChessAcademyApp {
                                 palette,
                             },
                         );
-                        self.handle_chess_action(action);
 
-                        // Promotion picker modal.
+                        // Promotion picker modal with 3D piece previews.
                         if let Some((from, to)) = self.chess_promo_pending {
+                            let promo_color = self.chess_pos.side_to_move;
                             egui::Window::new(UiText::LABEL_CHOOSE_PROMOTION.get(self.lang))
                                 .collapsible(false)
                                 .resizable(false)
@@ -946,17 +975,25 @@ impl eframe::App for ChessAcademyApp {
                                             PieceKind::Bishop,
                                             PieceKind::Knight,
                                         ] {
-                                            let label = format!("{:?}", pk);
-                                            if ui.button(label).clicked() {
-                                                let mv = ChessMove {
+                                            let (rect, resp) = ui.allocate_exact_size(
+                                                Vec2::splat(64.0),
+                                                egui::Sense::click(),
+                                            );
+                                            let bg = if resp.hovered() {
+                                                palette.accent.linear_multiply(0.35)
+                                            } else {
+                                                palette.card
+                                            };
+                                            ui.painter().rect_filled(rect, 8.0, bg);
+                                            draw_piece_preview(ui.painter(), sprites, rect.shrink(4.0), promo_color, pk);
+                                            if resp.clicked() {
+                                                pending_promo_mv = Some(ChessMove {
                                                     from,
                                                     to,
                                                     promotion: Some(pk),
                                                     is_en_passant: false,
                                                     is_castle: false,
-                                                };
-                                                self.chess_promo_pending = None;
-                                                self.apply_chess_player_move(mv);
+                                                });
                                             }
                                         }
                                     });
@@ -965,57 +1002,74 @@ impl eframe::App for ChessAcademyApp {
                     }
                     GameKind::Checkers => {
                         let legal = self.chk_board.legal_moves();
-                        let action = board_renderers::render_checkers_board(
+                        pending_chk_action = board_renderers::render_checkers_board(
                             ui,
                             &self.chk_board,
+                            sprites,
                             self.chk_selected,
                             self.chk_dragging,
                             &legal,
                             self.chk_hint.as_ref(),
                             palette,
                         );
-                        self.handle_checkers_action(action);
                     }
                     GameKind::ChineseCheckers => {
                         let legal_from = self
                             .cc_selected
                             .map(|h| self.cc_board.legal_moves_from(h))
                             .unwrap_or_default();
-                        let action = board_renderers::render_chinese_checkers_board(
+                        pending_cc_action = board_renderers::render_chinese_checkers_board(
                             ui,
                             &self.cc_board,
+                            sprites,
                             self.cc_selected,
                             self.cc_dragging,
                             &legal_from,
                             self.cc_hint.as_ref(),
                             palette,
                         );
-                        self.handle_cc_action(action);
                     }
                     GameKind::Go => {
-                        if let Some(rc) = board_renderers::render_go_board(
+                        pending_go_click = board_renderers::render_go_board(
                             ui,
                             &self.go_board,
+                            sprites,
                             self.show_coach_overlays,
                             self.go_hint,
                             palette,
-                        ) {
-                            self.handle_go_click(rc);
-                        }
+                        );
                     }
                     GameKind::Gomoku => {
-                        if let Some(rc) = board_renderers::render_gomoku_board(
+                        pending_gm_click = board_renderers::render_gomoku_board(
                             ui,
                             &self.gm_board,
+                            sprites,
                             self.show_coach_overlays,
                             self.gm_hint,
                             palette,
-                        ) {
-                            self.handle_gomoku_click(rc);
-                        }
+                        );
                     }
                 }
             });
+
+        if let Some(mv) = pending_promo_mv {
+            self.chess_promo_pending = None;
+            self.apply_chess_player_move(mv);
+        } else if pending_chess_action != ChessBoardAction::None {
+            self.handle_chess_action(pending_chess_action);
+        }
+        if pending_chk_action != BoardPointerAction::None {
+            self.handle_checkers_action(pending_chk_action);
+        }
+        if pending_cc_action != BoardPointerAction::None {
+            self.handle_cc_action(pending_cc_action);
+        }
+        if let Some(rc) = pending_go_click {
+            self.handle_go_click(rc);
+        }
+        if let Some(rc) = pending_gm_click {
+            self.handle_gomoku_click(rc);
+        }
     }
 }
 
@@ -1620,7 +1674,7 @@ impl ChessAcademyApp {
 fn card_frame(palette: theme::Palette) -> egui::Frame {
     egui::Frame::none()
         .fill(palette.card)
-        .rounding(Rounding::same(8.0))
-        .inner_margin(egui::Margin::same(12.0))
-        .stroke(Stroke::new(1.0, palette.border))
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(13.0))
+        .stroke(Stroke::new(1.0_f32, palette.border))
 }
