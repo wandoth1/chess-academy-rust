@@ -1,7 +1,10 @@
-use crate::games::chess::ai;
+use crate::games::chess::ai::{self, SearchResult};
 use crate::games::chess::board::{
-    localize_san, sq_file, sq_rank, ChessMove, Color, PieceKind, Position,
+    localize_san, parse_sq, sq_file, sq_rank, ChessMove, Color, PieceKind, Position, CASTLE_BK,
+    CASTLE_BQ, CASTLE_WK, CASTLE_WQ,
 };
+use crate::games::chess::reasons::{Blame, Reason};
+use crate::games::chess::tactics::{self, Tactic};
 use crate::i18n::{Lang, LocalizedText, UiText};
 use crate::ltext;
 
@@ -218,29 +221,55 @@ pub fn recognize_opening(played_uci: &[String]) -> Option<MatchedOpening> {
     None
 }
 
+/// The move the coach would have played.
+#[derive(Clone, Debug)]
+pub struct BetterMove {
+    pub san: String,
+    pub from: u8,
+    pub to: u8,
+}
+
 #[derive(Clone, Debug)]
 pub struct CoachFeedback {
     pub quality: MoveQuality,
-    pub eval_cp_loss: i32,
-    pub message: String,
-    pub better_move_san: Option<String>,
-    pub better_move_arrow: Option<(u8, u8)>,
+    pub reason: Reason,
+    /// Set only for errors.
+    pub better: Option<BetterMove>,
 }
 
-/// Evaluates a player's move and returns clear didactic feedback.
+impl CoachFeedback {
+    pub fn message(&self, lang: Lang) -> String {
+        let reason = self.reason.text(lang);
+        let Some(better) = self.better.as_ref().filter(|_| !self.reason.names_better_move()) else {
+            return reason;
+        };
+        let san = localize_san(&better.san, lang);
+        match lang {
+            Lang::En => format!("{reason} Better was {san}."),
+            Lang::Es => format!("{reason} Era mejor {san}."),
+            Lang::Ja => format!("{reason}{san} の方が良い手でした。"),
+            Lang::Zh => format!("{reason}更好的走法是{san}。"),
+        }
+    }
+}
+
+/// How deep the coach looks, counting the player's move. Enough to see the opponent's forks and
+/// mates in two. The time limit only matters on slow computers.
+const COACH_DEPTH: i32 = 4;
+const COACH_TIME_MS: u64 = 1_500;
+
+/// Beyond this score the game is decided, and differences no longer tell good moves from bad.
+const DECIDED_CP: i32 = 1_000;
+
+/// Grades a player's move and finds out why. `played_uci_history` ends with the move itself.
+/// Takes a noticeable fraction of a second: call it from a background thread.
 pub fn evaluate_player_move(
     pos_before: &Position,
     played: ChessMove,
     played_uci_history: &[String],
-    lang: Lang,
 ) -> CoachFeedback {
-    let pos_after = pos_before.make_move_unchecked(played);
-    let mover = pos_before.side_to_move;
-    let moved_piece = pos_before.piece_at(played.from);
-    let is_capture = pos_before.piece_at(played.to).is_some() || played.is_en_passant;
-    let gives_check = pos_after.is_in_check(pos_after.side_to_move);
+    let after = pos_before.make_move_unchecked(played);
 
-    // Check if this move follows the opening book.
     let in_book = OPENING_BOOK.iter().any(|entry| {
         played_uci_history.len() <= entry.moves.len()
             && played_uci_history
@@ -248,94 +277,186 @@ pub fn evaluate_player_move(
                 .zip(entry.moves.iter())
                 .all(|(a, b)| a.as_str() == *b)
     });
-
     if in_book {
-        let principle = describe_move_principle(pos_before, played, moved_piece.map(|p| p.kind), is_capture, gives_check, lang);
         return CoachFeedback {
             quality: MoveQuality::Book,
-            eval_cp_loss: 0,
-            message: principle,
-            better_move_san: None,
-            better_move_arrow: None,
+            reason: Reason::General(describe_move_principle(pos_before, played, &after)),
+            better: None,
         };
     }
 
-    // Compare player move vs engine best move (depth 2 for snappy UX).
-    let best_search = ai::analyze_position(pos_before, 2, 140);
-    let best_mv = best_search.best_move;
-    let after_eval = -ai::analyze_position(&pos_after, 1, 80).score_cp;
-    let cp_loss = (best_search.score_cp - after_eval).max(0);
+    let best = ai::analyze_position(pos_before, COACH_DEPTH, COACH_TIME_MS);
+    // Same horizon for both moves, so that their scores can be compared.
+    let reply = ai::analyze_position(&after, (best.depth - 1).max(1), COACH_TIME_MS);
+    let quality = grade(&best, played, -reply.score_cp);
 
-    let quality = if best_mv == Some(played) || cp_loss <= 15 {
-        MoveQuality::Best
-    } else if cp_loss <= 60 {
-        MoveQuality::Good
-    } else if cp_loss <= 140 {
-        MoveQuality::Inaccuracy
-    } else if cp_loss <= 280 {
-        MoveQuality::Mistake
-    } else {
-        MoveQuality::Blunder
-    };
-
-    let (better_move_san, better_move_arrow) = if matches!(
-        quality,
-        MoveQuality::Inaccuracy | MoveQuality::Mistake | MoveQuality::Blunder
-    ) {
-        if let Some(bm) = best_mv {
-            (Some(pos_before.move_to_san(bm)), Some((bm.from, bm.to)))
-        } else {
-            (None, None)
-        }
-    } else {
-        (None, None)
-    };
-
-    // Praise only moves that deserve it: a move graded as an error gets a reason, never a compliment.
-    let mut message = match quality {
-        MoveQuality::Book | MoveQuality::Best | MoveQuality::Good => describe_move_principle(
-            pos_before,
-            played,
-            moved_piece.map(|p| p.kind),
-            is_capture,
-            gives_check,
-            lang,
-        ),
-        MoveQuality::Inaccuracy | MoveQuality::Mistake | MoveQuality::Blunder => {
-            let left_hanging = find_hanging_squares(&pos_after, mover).contains(&played.to);
-            describe_error(quality, left_hanging, lang).to_string()
-        }
-    };
-
-    if let Some(san) = better_move_san.as_deref().map(|s| localize_san(s, lang)) {
-        let tip = match lang {
-            Lang::En => format!(" Strongest idea was {san}."),
-            Lang::Es => format!(" La mejor opción era {san}."),
-            Lang::Ja => format!(" 最善候補は {san} でした。"),
-            Lang::Zh => format!(" 更佳走法是 {san}。"),
+    if matches!(quality, MoveQuality::Best | MoveQuality::Good) {
+        return CoachFeedback {
+            quality,
+            reason: explain_success(pos_before, played, played_uci_history, &after, &reply),
+            better: None,
         };
-        message.push_str(&tip);
     }
-
     CoachFeedback {
         quality,
-        eval_cp_loss: cp_loss,
-        message,
-        better_move_san,
-        better_move_arrow,
+        reason: explain_error(pos_before, played, &after, &best, &reply, quality),
+        better: best.best_move.map(|m| BetterMove {
+            san: pos_before.move_to_san(m),
+            from: m.from,
+            to: m.to,
+        }),
     }
 }
 
-fn describe_error(quality: MoveQuality, left_hanging: bool, lang: Lang) -> &'static str {
-    if left_hanging {
-        return ltext!(
-            "Careful: that piece is now undefended and can be captured!",
-            "¡Cuidado! Esa pieza quedó indefensa y puede ser capturada.",
-            "注意！その駒は守りがないため取られる危険があります。",
-            "注意！该棋子处于无保护状态，可能被吃掉！"
-        )
-        .get(lang);
+fn grade(best: &SearchResult, played: ChessMove, after_score: i32) -> MoveQuality {
+    if best.best_move == Some(played) {
+        return MoveQuality::Best;
     }
+    let clamp = |cp: i32| cp.clamp(-DECIDED_CP, DECIDED_CP);
+    let by_score = match clamp(best.score_cp) - clamp(after_score) {
+        ..=15 => MoveQuality::Best,
+        16..=60 => MoveQuality::Good,
+        61..=140 => MoveQuality::Inaccuracy,
+        141..=280 => MoveQuality::Mistake,
+        _ => MoveQuality::Blunder,
+    };
+    let missed_mate = ai::mate_in(best.score_cp).is_some() && ai::mate_in(after_score).is_none();
+    let walked_into_mate =
+        ai::mate_in(-after_score).is_some() && ai::mate_in(-best.score_cp).is_none();
+    match by_score {
+        _ if walked_into_mate => MoveQuality::Blunder,
+        MoveQuality::Best | MoveQuality::Good if missed_mate => MoveQuality::Inaccuracy,
+        other => other,
+    }
+}
+
+fn explain_success(
+    before: &Position,
+    played: ChessMove,
+    history: &[String],
+    after: &Position,
+    reply: &SearchResult,
+) -> Reason {
+    if reply.best_move.is_none() && after.is_in_check(after.side_to_move) {
+        return Reason::ForcesMate { moves: 0 };
+    }
+    if let Some(moves) = ai::mate_in(-reply.score_cp) {
+        return Reason::ForcesMate { moves };
+    }
+    // Taking back a piece that has just captured is not a discovery worth celebrating.
+    let opponent_went_to = history
+        .len()
+        .checked_sub(2)
+        .and_then(|i| history[i].get(2..4))
+        .and_then(parse_sq);
+    if opponent_went_to != Some(played.to) {
+        if let Some(tactic) = tactics::find_tactic(before, played) {
+            return Reason::Plays(tactic);
+        }
+    }
+    Reason::General(describe_move_principle(before, played, after))
+}
+
+fn explain_error(
+    before: &Position,
+    played: ChessMove,
+    after: &Position,
+    best: &SearchResult,
+    reply: &SearchResult,
+    quality: MoveQuality,
+) -> Reason {
+    if let (Some(moves), Some(mv)) = (ai::mate_in(reply.score_cp), reply.best_move) {
+        return Reason::AllowsMate { moves, san: after.move_to_san(mv) };
+    }
+    if let (Some(moves), Some(mv)) = (ai::mate_in(best.score_cp), best.best_move) {
+        return Reason::MissedMate { moves, san: before.move_to_san(mv) };
+    }
+
+    let allowed = || explain_reply(before, played, after, reply.best_move?);
+    let missed = || {
+        let mv = best.best_move?;
+        let tactic = tactics::find_tactic(before, mv)?;
+        Some(Reason::Missed { san: before.move_to_san(mv), tactic })
+    };
+    // Start with whatever accounts for most of the difference: what the move gives away or what
+    // it passes up.
+    let now = ai::evaluate(before);
+    let given_away = now + reply.score_cp;
+    let passed_up = best.score_cp - now;
+    let concrete = if passed_up > given_away {
+        missed().or_else(allowed)
+    } else {
+        allowed().or_else(missed)
+    };
+    concrete.unwrap_or_else(|| {
+        let mover = before.side_to_move;
+        if !played.is_castle && can_castle_later(before, mover) && !can_castle_later(after, mover) {
+            return Reason::General(LOSES_CASTLING);
+        }
+        Reason::General(describe_error(quality))
+    })
+}
+
+/// Explains how the opponent's best `reply` wins material, if it does.
+fn explain_reply(
+    before: &Position,
+    played: ChessMove,
+    after: &Position,
+    reply: ChessMove,
+) -> Option<Reason> {
+    let tactic = tactics::find_tactic(after, reply)?;
+    let Tactic::Capture { by, victim, defended } = tactic else {
+        return Some(Reason::Allows { san: after.move_to_san(reply), tactic });
+    };
+    let won = tactics::captured_piece(before, played).map(|p| p.kind);
+    let net = tactics::exchange_gain(after, reply) - won.map_or(0, |k| k.value_cp());
+    if net < tactics::WORTH_TELLING {
+        return None; // An even trade: the problem lies elsewhere.
+    }
+    let blame = if let Some(won) = won {
+        Blame::BadTrade { won }
+    } else if victim.sq == played.to {
+        Blame::Moved
+    } else if was_in_danger(before, victim.sq) {
+        Blame::StillInDanger
+    } else if tactics::attacks(before, played.from, victim.sq) && !defended {
+        Blame::Unguarded { defender: before.piece_at(played.from)?.kind }
+    } else {
+        Blame::Exposed
+    };
+    Some(Reason::Loses { by, victim, defended, blame })
+}
+
+/// Whether the opponent could already win the piece on `sq` before the player moved.
+fn was_in_danger(before: &Position, sq: u8) -> bool {
+    if before.is_in_check(before.side_to_move) {
+        return false; // Passing is meaningless here: the check had to be answered.
+    }
+    let mut passed = before.clone();
+    passed.side_to_move = before.side_to_move.opposite();
+    passed.en_passant = None;
+    passed
+        .generate_legal_moves()
+        .into_iter()
+        .any(|m| m.to == sq && tactics::exchange_gain(&passed, m) >= tactics::WORTH_TELLING)
+}
+
+fn can_castle_later(pos: &Position, color: Color) -> bool {
+    let rights = match color {
+        Color::White => CASTLE_WK | CASTLE_WQ,
+        Color::Black => CASTLE_BK | CASTLE_BQ,
+    };
+    pos.castling & rights != 0
+}
+
+const LOSES_CASTLING: LocalizedText = ltext!(
+    "You give up the right to castle, the easiest way to keep your king safe.",
+    "Pierdes el derecho a enrocar, la forma más sencilla de proteger a tu rey.",
+    "キングを守る一番簡単な方法、キャスリングの権利を失います。",
+    "你失去了王车易位的权利，而这是保护王最简单的方法。"
+);
+
+fn describe_error(quality: MoveQuality) -> LocalizedText {
     match quality {
         MoveQuality::Inaccuracy => ltext!(
             "Playable, but there was something more useful.",
@@ -356,26 +477,19 @@ fn describe_error(quality: MoveQuality, left_hanging: bool, lang: Lang) -> &'sta
             "这步棋损失很大。走棋前请检查对手所有的吃子和将军。"
         ),
     }
-    .get(lang)
 }
 
-fn describe_move_principle(
-    pos_before: &Position,
-    mv: ChessMove,
-    kind: Option<PieceKind>,
-    is_capture: bool,
-    gives_check: bool,
-    lang: Lang,
-) -> String {
+fn describe_move_principle(pos_before: &Position, mv: ChessMove, after: &Position) -> LocalizedText {
+    let kind = pos_before.piece_at(mv.from).map(|p| p.kind);
+    let is_capture = tactics::captured_piece(pos_before, mv).is_some();
+    let gives_check = after.is_in_check(after.side_to_move);
     if mv.is_castle {
         return ltext!(
             "Great king safety! Castling tucks the king away and activates the rook.",
             "¡Excelente seguridad del rey! El enroque resguarda al rey y activa la torre.",
             "素晴らしい玉の安全確保！キャスリングで玉を守りつつルークを活性化しました。",
             "极佳的王安全意识！王车易位既保护了王，又激活了车。"
-        )
-        .get(lang)
-        .to_string();
+        );
     }
     if gives_check {
         return ltext!(
@@ -383,9 +497,7 @@ fn describe_move_principle(
             "¡Jaque directo! El rival debe responder de inmediato a la amenaza al rey.",
             "鋭いチェック！相手は玉の危険にすぐ対処しなければなりません。",
             "有力的将军！对手必须立刻应对对王的威胁。"
-        )
-        .get(lang)
-        .to_string();
+        );
     }
     if mv.promotion.is_some() {
         return ltext!(
@@ -393,9 +505,7 @@ fn describe_move_principle(
             "¡Promoción de peón! Convertiste un peón pasado en una gran ventaja material.",
             "昇格成功！通過ポーンを大きな戦力に変えました。",
             "兵成功升变！你将通路兵转化为决定性优势。"
-        )
-        .get(lang)
-        .to_string();
+        );
     }
     if is_capture {
         return ltext!(
@@ -403,9 +513,7 @@ fn describe_move_principle(
             "¡Captura activa! Comprueba siempre si la casilla queda bien defendida.",
             "積極的な駒取り！取った後のマスが守られているか確認しましょう。",
             "积极吃子！请务必确认吃子后的格子是否受保护。"
-        )
-        .get(lang)
-        .to_string();
+        );
     }
 
     let to_f = sq_file(mv.to);
@@ -418,34 +526,26 @@ fn describe_move_principle(
             "¡Buen control central! Los peones en el centro limitan al rival y abren diagonales.",
             "中央の空間確保！中央のポーンは相手の駒を制限し、斜線を開きます。",
             "良好的中心控制！中心兵能限制对手并打开斜线。"
-        )
-        .get(lang)
-        .to_string(),
+        ),
         Some(PieceKind::Knight | PieceKind::Bishop)
             if pos_before.fullmove_number <= 10 && leaves_back_rank(pos_before, mv) => ltext!(
             "Solid piece development! Bring minor pieces into the game before launching attacks.",
             "¡Buen desarrollo! Activa las piezas menores antes de lanzar un ataque.",
             "堅実な駒組み！攻撃の前にまず軽い駒（ナイト・ビショップ）を展開しましょう。",
             "稳健出子！发起进攻前先把轻子投入战斗。"
-        )
-        .get(lang)
-        .to_string(),
+        ),
         Some(PieceKind::Rook) if file_free_of_own_pawns(pos_before, mv) => ltext!(
             "Good rook activity! Rooks belong on open or half-open files.",
             "¡Buena actividad de torre! Las torres brillan en columnas abiertas o semiabiertas.",
             "ルークの活性化！ルークは開いた縦筋で最も働きます。",
             "车位积极！车最适合放在开放线或半开放线上。"
-        )
-        .get(lang)
-        .to_string(),
+        ),
         _ => ltext!(
             "Solid move. Keep aiming for center control, piece harmony, and king safety.",
             "Jugada sólida. Sigue buscando control del centro, armonía y seguridad del rey.",
             "堅実な一手。中央制圧・駒の連携・玉の安全を意識しましょう。",
             "稳健的一步。继续关注中心控制、子力协调与王的安全。"
-        )
-        .get(lang)
-        .to_string(),
+        ),
     }
 }
 

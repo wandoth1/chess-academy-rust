@@ -5,6 +5,8 @@ mod i18n;
 #[cfg(test)]
 mod lesson_tests;
 #[cfg(test)]
+mod coach_tests;
+#[cfg(test)]
 mod tests;
 mod ui;
 mod util;

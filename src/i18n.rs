@@ -262,6 +262,13 @@ impl UiText {
         "漏着"
     );
 
+    pub const COACH_THINKING: LocalizedText = ltext!(
+        "Studying your move…",
+        "Estudiando tu jugada…",
+        "あなたの手を調べています…",
+        "正在分析你的走法…"
+    );
+
     pub const WELCOME_CHESS: LocalizedText = ltext!(
         "Welcome! Drag and drop or click any piece with your mouse to move. Green dots are safe squares; red dots are attacked.",
         "¡Bienvenido! Arrastra y suelta o haz clic en cualquier pieza con el ratón para mover. Verde = segura; rojo = atacada.",

@@ -5,7 +5,7 @@ pub mod sprites_3d;
 pub mod theme;
 
 use std::collections::HashSet;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::thread;
 
 use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
@@ -58,6 +58,8 @@ pub struct ChessAcademyApp {
     chess_flipped: bool,
     chess_eval_white_cp: i32,
     chess_coach_feedback: Option<CoachFeedback>,
+    /// Verdict on the last move, still being worked out.
+    chess_coach_rx: Option<Receiver<CoachFeedback>>,
     chess_hint_arrow: Option<(u8, u8)>,
     chess_promo_pending: Option<(u8, u8)>,
     chess_ai_rx: Option<Receiver<Option<ChessMove>>>,
@@ -140,6 +142,7 @@ impl ChessAcademyApp {
             chess_flipped: false,
             chess_eval_white_cp: 0,
             chess_coach_feedback: None,
+            chess_coach_rx: None,
             chess_hint_arrow: None,
             chess_promo_pending: None,
             chess_ai_rx: None,
@@ -277,6 +280,7 @@ impl ChessAcademyApp {
         self.chess_last_move = None;
         self.chess_eval_white_cp = 0;
         self.chess_coach_feedback = None;
+        self.chess_coach_rx = None;
         self.chess_hint_arrow = None;
         self.chess_promo_pending = None;
         self.chess_ai_rx = None;
@@ -327,13 +331,14 @@ impl ChessAcademyApp {
         self.chess_hint_arrow = None;
         self.chess_promo_pending = None;
 
-        // Live Coach feedback on the player's move.
-        self.chess_coach_feedback = Some(coach::evaluate_player_move(
-            &pos_before,
-            mv,
-            &self.chess_uci_history,
-            self.lang,
-        ));
+        // The coach studies the player's move on its own thread.
+        self.chess_coach_feedback = None;
+        let history = self.chess_uci_history.clone();
+        let (tx, rx) = channel();
+        self.chess_coach_rx = Some(rx);
+        thread::spawn(move || {
+            let _ = tx.send(coach::evaluate_player_move(&pos_before, mv, &history));
+        });
         self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
 
         self.request_chess_ai_reply();
@@ -392,6 +397,45 @@ impl ChessAcademyApp {
             self.chess_selected = None;
             self.chess_promo_pending = None;
             self.chess_lesson_msg = Some((false, UiText::LESSON_WRONG_MOVE.get(self.lang).to_string()));
+        }
+    }
+
+    /// Takes back the player's last move. If it was an error, points at the better one, now that
+    /// the board is again the one it was meant for.
+    fn undo_chess_move(&mut self) {
+        let Some((prev_pos, prev_san, prev_uci, prev_last)) = self.chess_undo.pop() else {
+            return;
+        };
+        self.chess_pos = prev_pos;
+        self.chess_san_history = prev_san;
+        self.chess_uci_history = prev_uci;
+        self.chess_last_move = prev_last;
+        self.chess_selected = None;
+        self.chess_coach_rx = None;
+        self.chess_hint_arrow = self
+            .chess_coach_feedback
+            .take()
+            .filter(|_| self.show_coach_overlays)
+            .and_then(|fb| fb.better)
+            .map(|better| (better.from, better.to));
+        self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
+    }
+
+    /// Picks up the coach's verdict. During a lesson it waits, as it belongs to the paused game.
+    fn poll_chess_coach(&mut self, ctx: &egui::Context) {
+        if self.mode != AppMode::PlayVsAi {
+            return;
+        }
+        if let Some(ref rx) = self.chess_coach_rx {
+            ctx.request_repaint();
+            match rx.try_recv() {
+                Ok(feedback) => {
+                    self.chess_coach_feedback = Some(feedback);
+                    self.chess_coach_rx = None;
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.chess_coach_rx = None,
+            }
         }
     }
 
@@ -776,6 +820,7 @@ impl eframe::App for ChessAcademyApp {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chess_ai(ctx);
+        self.poll_chess_coach(ctx);
         if self.sprites.is_none() {
             self.sprites = Some(Sprites3D::bake(ctx));
         }
@@ -953,13 +998,6 @@ impl eframe::App for ChessAcademyApp {
                                 ArrowKind::CoachBest
                             };
                             arrows.push((f, t, kind));
-                        }
-                        if self.show_coach_overlays && self.mode == AppMode::PlayVsAi {
-                            if let Some(ref fb) = self.chess_coach_feedback {
-                                if let Some((bf, bt)) = fb.better_move_arrow {
-                                    arrows.push((bf, bt, ArrowKind::Threat));
-                                }
-                            }
                         }
 
                         pending_chess_action = render_chess_board(
@@ -1159,16 +1197,7 @@ impl ChessAcademyApp {
                 }
             }
             if ui.button(UiText::BTN_UNDO.get(self.lang)).clicked() && self.chess_ai_rx.is_none() {
-                if let Some((prev_pos, prev_san, prev_uci, prev_last)) = self.chess_undo.pop() {
-                    self.chess_pos = prev_pos;
-                    self.chess_san_history = prev_san;
-                    self.chess_uci_history = prev_uci;
-                    self.chess_last_move = prev_last;
-                    self.chess_selected = None;
-                    self.chess_hint_arrow = None;
-                    self.chess_coach_feedback = None;
-                    self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
-                }
+                self.undo_chess_move();
             }
             if ui.button(UiText::BTN_FLIP.get(self.lang)).clicked() {
                 self.chess_flipped = !self.chess_flipped;
@@ -1217,7 +1246,9 @@ impl ChessAcademyApp {
                     coach::MoveQuality::Blunder => Color32::from_rgb(235, 72, 68),
                 };
                 ui.label(RichText::new(fb.quality.label(self.lang)).strong().color(badge_col));
-                ui.label(RichText::new(&fb.message).size(13.0));
+                ui.label(RichText::new(fb.message(self.lang)).size(13.0));
+            } else if self.chess_coach_rx.is_some() {
+                ui.label(RichText::new(UiText::COACH_THINKING.get(self.lang)).size(13.0).color(palette.muted));
             } else {
                 ui.label(RichText::new(UiText::WELCOME_CHESS.get(self.lang)).size(13.0));
             }
@@ -1750,5 +1781,43 @@ mod tests {
         app.load_chess_lesson(black_lesson);
         app.poll_chess_ai(&egui::Context::default());
         assert!(app.chess_ai_rx.is_none());
+    }
+
+    #[test]
+    fn the_coach_verdict_survives_a_visit_to_the_academy() {
+        let ctx = egui::Context::default();
+        let mut app = ChessAcademyApp::new();
+        play(&mut app, "a2a4");
+        app.enter_academy_mode();
+        app.poll_chess_coach(&ctx);
+        assert!(app.chess_coach_feedback.is_none());
+        app.enter_play_mode();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.chess_coach_feedback.is_none() {
+            assert!(std::time::Instant::now() < deadline, "the coach never answered");
+            app.poll_chess_coach(&ctx);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.chess_coach_rx.is_none());
+
+        // Taking an error back points at the better move, on the board it was meant for.
+        app.new_chess_game();
+        app.chess_pos = Position::from_fen("6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1").unwrap();
+        play(&mut app, "h2h3");
+        while app.chess_coach_feedback.is_none() {
+            assert!(std::time::Instant::now() < deadline, "the coach never answered");
+            app.poll_chess_coach(&ctx);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(app.chess_hint_arrow.is_none());
+        app.undo_chess_move();
+        let mate = app.chess_pos.find_legal_move_uci("d1d8").expect("back to the player's turn");
+        assert_eq!(app.chess_hint_arrow, Some((mate.from, mate.to)));
+
+        // A verdict on a move that was taken back must never show up.
+        app.new_chess_game();
+        play(&mut app, "a2a4");
+        app.new_chess_game();
+        assert!(app.chess_coach_rx.is_none());
     }
 }

@@ -173,6 +173,8 @@ pub struct SearchResult {
     pub best_move: Option<ChessMove>,
     /// Score from `pos.side_to_move` perspective in centipawns.
     pub score_cp: i32,
+    /// Deepest depth searched completely.
+    pub depth: i32,
 }
 
 struct SearchState {
@@ -324,14 +326,7 @@ pub fn analyze_position(pos: &Position, max_depth: i32, time_limit_ms: u64) -> S
         return SearchResult {
             best_move: None,
             score_cp: score,
-        };
-    }
-    if moves.len() == 1 {
-        let mv = moves[0];
-        let next = pos.make_move_unchecked(mv);
-        return SearchResult {
-            best_move: Some(mv),
-            score_cp: -evaluate(&next),
+            depth: max_depth,
         };
     }
 
@@ -345,6 +340,7 @@ pub fn analyze_position(pos: &Position, max_depth: i32, time_limit_ms: u64) -> S
 
     let mut best_move = moves[0];
     let mut best_score = -INF;
+    let mut reached = 0;
 
     // Iterative deepening keeps the best complete depth if time expires.
     for depth in 1..=max_depth {
@@ -371,6 +367,7 @@ pub fn analyze_position(pos: &Position, max_depth: i32, time_limit_ms: u64) -> S
         if !state.aborted {
             best_move = iter_best_move;
             best_score = iter_best_score;
+            reached = depth;
             // Move best move to front for next iteration.
             if let Some(idx) = moves.iter().position(|&m| m == best_move) {
                 moves.swap(0, idx);
@@ -386,14 +383,15 @@ pub fn analyze_position(pos: &Position, max_depth: i32, time_limit_ms: u64) -> S
     SearchResult {
         best_move: Some(best_move),
         score_cp: best_score,
+        depth: reached,
     }
 }
 
 /// Choose an AI move tuned for the requested difficulty level.
 pub fn choose_move(pos: &Position, difficulty: Difficulty) -> Option<ChessMove> {
     let mut moves = pos.generate_legal_moves();
-    if moves.is_empty() {
-        return None;
+    if moves.len() <= 1 {
+        return moves.pop();
     }
 
     match difficulty {
@@ -446,6 +444,7 @@ pub fn format_eval_score(score_white_cp: i32) -> String {
     }
 }
 
-pub fn is_mate_score(score_cp: i32) -> bool {
-    score_cp.abs() >= MATE_SCORE - 100
+/// If the score means the side it belongs to forces mate, in how many of its moves.
+pub fn mate_in(score_cp: i32) -> Option<i32> {
+    (score_cp >= MATE_SCORE - 100).then(|| ((MATE_SCORE - score_cp + 1) / 2).max(1))
 }
