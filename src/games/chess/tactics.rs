@@ -27,7 +27,8 @@ pub enum Tactic {
     Capture { by: Placed, victim: Placed, defended: bool },
     /// Attacks two pieces at the same time. The king, if attacked, comes first.
     Fork { by: Placed, targets: [Placed; 2] },
-    /// Immobilizes a piece in front of its king.
+    /// Wins material thanks to a piece that cannot leave the line of its king. It may still move
+    /// along that line, or be exchanged.
     Pin { victim: Placed },
     /// Attacks a piece that has to step aside and expose the one behind.
     Skewer { front: Placed, behind: Placed },
@@ -61,10 +62,9 @@ fn captured_value(pos: &Position, mv: ChessMove) -> i32 {
 /// What `mv` wins once all sensible recaptures on its square are played, using legal moves only
 /// (so pinned defenders do not count).
 pub fn exchange_gain(pos: &Position, mv: ChessMove) -> i32 {
-    let promoted = mv.promotion.map_or(0, |k| k.value_cp() - PieceKind::Pawn.value_cp());
     let next = pos.make_move_unchecked(mv);
     let answer = cheapest_capture_on(&next, mv.to).map_or(0, |m| exchange_gain(&next, m).max(0));
-    captured_value(pos, mv) + promoted - answer
+    immediate_gain(pos, mv) - answer
 }
 
 fn cheapest_capture_on(pos: &Position, sq: u8) -> Option<ChessMove> {
@@ -72,6 +72,24 @@ fn cheapest_capture_on(pos: &Position, sq: u8) -> Option<ChessMove> {
         .into_iter()
         .filter(|m| m.to == sq && matches!(m.promotion, None | Some(PieceKind::Queen)))
         .min_by_key(|m| pos.piece_at(m.from).map_or(0, |p| p.kind.value_cp()))
+}
+
+/// Whether the side to move can take the piece on `sq`, also in passing.
+pub fn can_be_captured(pos: &Position, sq: u8) -> bool {
+    pos.generate_legal_moves().into_iter().any(|m| victim_square(m) == sq)
+}
+
+/// Whether the side to move can take the piece on `sq` without being captured back.
+pub fn can_be_captured_for_free(pos: &Position, sq: u8) -> bool {
+    pos.generate_legal_moves().into_iter().filter(|m| victim_square(*m) == sq).any(|m| {
+        cheapest_capture_on(&pos.make_move_unchecked(m), m.to).is_none()
+    })
+}
+
+/// What `mv` adds to the side that plays it: the piece it takes and the one it promotes to.
+pub fn immediate_gain(pos: &Position, mv: ChessMove) -> i32 {
+    let promoted = mv.promotion.map_or(0, |k| k.value_cp() - PieceKind::Pawn.value_cp());
+    captured_value(pos, mv) + promoted
 }
 
 /// Whether the piece on `from` attacks `to` (whatever stands there).
@@ -175,6 +193,52 @@ fn threatened_by(pos: &Position, by: u8) -> Vec<Placed> {
         .collect();
     targets.sort_by_key(|t| -t.kind.value_cp());
     targets
+}
+
+/// Whether the piece on `by` threatens two pieces at once, and not just pawns.
+pub fn is_double_attack(pos: &Position, by: u8) -> bool {
+    let targets = threatened_by(pos, by);
+    targets.len() > 1 && targets.iter().any(|t| t.kind != PieceKind::Pawn)
+}
+
+/// Pairs of enemy pieces on a line of the piece on `by`: the one it attacks, and the one that
+/// would be attacked if the first were not there.
+pub fn lined_up(pos: &Position, by: u8) -> Vec<(Placed, Placed)> {
+    let Some(me) = pos.piece_at(by).map(|p| p.color) else {
+        return Vec::new();
+    };
+    let enemies: Vec<Placed> = (0..64u8)
+        .filter(|&s| pos.piece_at(s).is_some_and(|p| p.color != me))
+        .filter_map(|s| placed(pos, s))
+        .collect();
+    let mut pairs = Vec::new();
+    for front in enemies.iter().filter(|f| attacks(pos, by, f.sq)) {
+        let mut without = pos.clone();
+        without.board[front.sq as usize] = None;
+        for behind in &enemies {
+            if between(by, behind.sq).any(|s| s == front.sq) && attacks(&without, by, behind.sq) {
+                pairs.push((*front, *behind));
+            }
+        }
+    }
+    pairs
+}
+
+/// Whether `mv` uncovers the attack of another piece on something worth more than a pawn.
+pub fn opens_a_line(pos: &Position, mv: ChessMove) -> bool {
+    let after = pos.make_move_unchecked(mv);
+    let me = pos.side_to_move;
+    let of = |color: Color| {
+        (0..64u8).filter(|&s| after.piece_at(s).is_some_and(|p| p.color == color)).collect::<Vec<_>>()
+    };
+    let targets = of(me.opposite());
+    of(me).into_iter().filter(|&s| s != mv.to).any(|s| {
+        targets.iter().any(|&t| {
+            after.piece_at(t).is_some_and(|p| p.kind != PieceKind::Pawn)
+                && attacks(&after, s, t)
+                && between(s, t).any(|b| b == mv.from)
+        })
+    })
 }
 
 /// Explains how `mv` wins material for the side to move in `pos`, if it does.

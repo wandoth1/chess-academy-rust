@@ -268,6 +268,16 @@ fn negamax(
         return evaluate(pos);
     }
 
+    let mut moves = pos.generate_legal_moves();
+    if moves.is_empty() {
+        return if pos.is_in_check(pos.side_to_move) {
+            -MATE_SCORE + ply
+        } else {
+            0
+        };
+    }
+
+    // Only now: a mate counts even if it comes with the last move of the fifty.
     if ply > 0 {
         if pos.halfmove_clock >= 100 || pos.is_insufficient_material() {
             return 0;
@@ -277,15 +287,6 @@ fn negamax(
                 return 0;
             }
         }
-    }
-
-    let mut moves = pos.generate_legal_moves();
-    if moves.is_empty() {
-        return if pos.is_in_check(pos.side_to_move) {
-            -MATE_SCORE + ply
-        } else {
-            0
-        };
     }
 
     if depth <= 0 {

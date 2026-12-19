@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use super::board::{parse_sq, ChessMove, PieceKind, Position};
+use super::tactics::{self, Placed};
 use crate::i18n::LocalizedText;
 use crate::ltext;
 use crate::util::Rng;
@@ -132,6 +134,31 @@ impl PuzzleTheme {
     }
 }
 
+const IN_CHECK: LocalizedText = ltext!(
+    "You are in check. See which moves get you out of it, and choose the best one.",
+    "Estás en jaque. Mira con qué jugadas puedes salir de él y elige la mejor.",
+    "チェックされています。逃れる手をすべて調べて、一番良い手を選びましょう。",
+    "你正被将军。看看有哪些应将的走法，选出最好的一种。"
+);
+const WINNING_CAPTURE: LocalizedText = ltext!(
+    "One of your captures wins material now. Look at them all.",
+    "Una de tus capturas gana material ahora. Míralas todas.",
+    "今、駒得になる駒取りがあります。すべて調べましょう。",
+    "现在有一个吃子能得子。把所有吃子都检查一遍。"
+);
+const STRONG_CHECK: LocalizedText = ltext!(
+    "One of your checks is strong here. Look at them all.",
+    "Uno de tus jaques es fuerte aquí. Míralos todos.",
+    "ここでは強いチェックがあります。すべて調べましょう。",
+    "这里有一个有力的将军。把所有将军都检查一遍。"
+);
+const LOOK_AROUND: LocalizedText = ltext!(
+    "Look at your checks, your captures and your threats, in that order.",
+    "Mira tus jaques, tus capturas y tus amenazas, por ese orden.",
+    "チェック、駒取り、狙いの順に調べましょう。",
+    "依次检查你的将军、吃子和威胁。"
+);
+
 pub struct Puzzle {
     pub id: &'static str,
     pub theme: PuzzleTheme,
@@ -141,6 +168,76 @@ pub struct Puzzle {
     pub fen: &'static str,
     /// UCI moves: the opponent's first, then the player's and the opponent's in turn.
     pub moves: Vec<&'static str>,
+}
+
+impl Puzzle {
+    /// What to look for on the turn `ply` of the solution, with `pos` on the board. The idea of
+    /// the theme is only right on the turn that carries it out.
+    pub fn hint(&self, ply: usize, pos: &Position) -> LocalizedText {
+        let Some(mv) = self.moves.get(ply).and_then(|uci| pos.find_legal_move_uci(uci)) else {
+            return LOOK_AROUND;
+        };
+        let after = pos.make_move_unchecked(mv);
+        let gives_check = after.is_in_check(after.side_to_move);
+        if gives_check && after.generate_legal_moves().is_empty() {
+            PuzzleTheme::MateIn1.idea()
+        } else if pos.is_in_check(pos.side_to_move) {
+            IN_CHECK
+        } else if self.carries_out_theme(ply, pos, mv) {
+            self.theme.idea()
+        } else if wins_on_the_spot(pos, mv) {
+            WINNING_CAPTURE
+        } else if gives_check {
+            STRONG_CHECK
+        } else {
+            LOOK_AROUND
+        }
+    }
+
+    fn carries_out_theme(&self, ply: usize, pos: &Position, mv: ChessMove) -> bool {
+        let after = pos.make_move_unchecked(mv);
+        let victim = tactics::captured_piece(pos, mv);
+        match self.theme {
+            PuzzleTheme::MateIn1 | PuzzleTheme::MateIn2 => true,
+            PuzzleTheme::HangingPiece => wins_on_the_spot(pos, mv),
+            PuzzleTheme::Fork => tactics::is_double_attack(&after, mv.to),
+            PuzzleTheme::Pin => [pos, &after].into_iter().any(|p| {
+                (0..64u8)
+                    .filter(|&s| p.piece_at(s).is_some_and(|x| x.color == pos.side_to_move))
+                    .flat_map(|s| tactics::lined_up(p, s))
+                    .any(|(front, behind)| worth(behind) > worth(front))
+            }),
+            PuzzleTheme::Skewer => tactics::lined_up(&after, mv.to)
+                .into_iter()
+                .any(|(front, behind)| worth(front) > worth(behind)),
+            PuzzleTheme::DiscoveredAttack => tactics::opens_a_line(pos, mv),
+            // The piece taken was guarding a square where the player captures later on.
+            PuzzleTheme::CapturingDefender => victim.is_some_and(|victim| {
+                self.moves.iter().skip(ply + 2).step_by(2).any(|later| {
+                    later.get(2..4).and_then(parse_sq).is_some_and(|target| {
+                        pos.piece_at(target).is_some_and(|p| p.color != pos.side_to_move)
+                            && tactics::attacks(pos, victim.sq, target)
+                    })
+                })
+            }),
+            PuzzleTheme::Deflection => ply == 1,
+            PuzzleTheme::TrappedPiece => ply == 1 && victim.is_none(),
+        }
+    }
+}
+
+fn wins_on_the_spot(pos: &Position, mv: ChessMove) -> bool {
+    tactics::captured_piece(pos, mv).is_some()
+        && tactics::exchange_gain(pos, mv) >= tactics::WORTH_TELLING
+}
+
+/// Like the value of the piece, with the king above all.
+fn worth(piece: Placed) -> i32 {
+    if piece.kind == PieceKind::King {
+        i32::MAX
+    } else {
+        piece.kind.value_cp()
+    }
 }
 
 /// Every puzzle in the app, grouped by theme and from easy to hard.
@@ -190,6 +287,13 @@ struct Review {
     due: u64,
 }
 
+impl Review {
+    /// A wait longer than its stage allows means that the clock was wrong when it was noted.
+    fn is_due(&self, now: u64) -> bool {
+        self.due <= now || self.due > now.saturating_add(REVIEW_AFTER[self.stage])
+    }
+}
+
 /// The player's level and what they have to practise again.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trainer {
@@ -230,7 +334,7 @@ impl Trainer {
 
     /// Puzzles waiting to be learned, and how many of them are due already.
     pub fn review_counts(&self, now: u64) -> (usize, usize) {
-        let due = self.reviews.values().filter(|r| r.due <= now).count();
+        let due = self.reviews.values().filter(|r| r.is_due(now)).count();
         (self.reviews.len(), due)
     }
 
@@ -238,21 +342,31 @@ impl Trainer {
         self.reviews.contains_key(puzzle.id)
     }
 
+    /// Reviews of the chosen theme still to come, and seconds until the first one.
+    pub fn next_reviews(&self, now: u64) -> Option<(usize, u64)> {
+        let waits: Vec<u64> = all_puzzles()
+            .iter()
+            .filter(|p| self.theme.is_none_or(|theme| p.theme == theme))
+            .filter_map(|p| self.reviews.get(p.id))
+            .map(|r| if r.is_due(now) { 0 } else { r.due - now })
+            .collect();
+        Some((waits.len(), *waits.iter().min()?))
+    }
+
     /// Index of the next puzzle: reviews that are due, then new puzzles close to the player's
-    /// level, then reviews ahead of time. `None` once the theme is exhausted.
+    /// level. `None` if there is nothing to do in the theme for now: reviewing ahead of time
+    /// would not help to remember.
     pub fn next(&self, now: u64, rng: &mut Rng) -> Option<usize> {
         let in_theme =
             |p: &Puzzle| -> bool { self.theme.is_none_or(|theme| p.theme == theme) };
-        let next_review = all_puzzles()
+        let due_review = all_puzzles()
             .iter()
             .enumerate()
             .filter(|(_, p)| in_theme(p))
-            .filter_map(|(i, p)| Some((self.reviews.get(p.id)?.due, i)))
+            .filter_map(|(i, p)| Some((self.reviews.get(p.id).filter(|r| r.is_due(now))?.due, i)))
             .min();
-        if let Some((due, i)) = next_review {
-            if due <= now {
-                return Some(i);
-            }
+        if let Some((_, i)) = due_review {
+            return Some(i);
         }
         let mut fresh: Vec<(i32, usize)> = all_puzzles()
             .iter()
@@ -262,10 +376,7 @@ impl Trainer {
             .collect();
         fresh.sort_unstable();
         fresh.truncate(12);
-        if fresh.is_empty() {
-            return next_review.map(|(_, i)| i);
-        }
-        Some(fresh[rng.gen_range(fresh.len())].1)
+        fresh.get(rng.gen_range(fresh.len())).map(|(_, i)| *i)
     }
 
     /// Notes the outcome of an attempt. `clean` means solved without mistakes or hints.
@@ -279,6 +390,7 @@ impl Trainer {
         }
         let stage = match (clean, self.reviews.get(puzzle.id)) {
             (false, _) => 0,
+            (true, Some(review)) if !review.is_due(now) => return, // It was not time yet.
             (true, Some(review)) => review.stage + 1,
             (true, None) => return,
         };
@@ -330,7 +442,6 @@ impl Trainer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::games::chess::board::{ChessMove, PieceKind, Position};
 
     fn is_mate(pos: &Position) -> bool {
         pos.generate_legal_moves().is_empty() && pos.is_in_check(pos.side_to_move)
@@ -369,6 +480,7 @@ mod tests {
 
     #[test]
     fn mates_are_mates_and_the_rest_win_material() {
+        let (mut winning, mut material) = (0, 0);
         for p in all_puzzles() {
             let line = play_through(p);
             let (last, mv) = line.last().unwrap();
@@ -392,14 +504,27 @@ mod tests {
                 }
                 _ => {
                     assert!(!is_mate(&end), "{}", p.id);
+                    // From the first move to the last one, counting what the opponent takes
+                    // meanwhile and can still take back.
+                    let mut won = tactics::exchange_gain(last, *mv);
+                    for (ply, (pos, m)) in line.iter().enumerate().skip(1) {
+                        if ply + 1 < line.len() {
+                            let sign = if ply % 2 == 1 { 1 } else { -1 };
+                            won += sign * tactics::immediate_gain(pos, *m);
+                        }
+                    }
+                    winning += usize::from(won >= tactics::WORTH_TELLING);
+                    material += 1;
                     // The player captures or promotes at some point of the solution.
-                    let wins = line.iter().skip(1).step_by(2).any(|(pos, m)| {
-                        pos.piece_at(m.to).is_some() || m.is_en_passant || m.promotion.is_some()
+                    let visible = line.iter().skip(1).step_by(2).any(|(pos, m)| {
+                        tactics::captured_piece(pos, *m).is_some() || m.promotion.is_some()
                     });
-                    assert!(wins, "{} wins nothing", p.id);
+                    assert!(visible, "{} wins nothing", p.id);
                 }
             }
         }
+        // The others win back what the opponent has just taken, or get a pawn through.
+        assert!(winning * 100 >= material * 97, "{winning} of {material}");
     }
 
     #[test]
@@ -425,6 +550,55 @@ mod tests {
         trainer.record(puzzle, true, now + DAY);
         trainer.record(puzzle, false, now + 2 * DAY);
         assert_eq!(trainer.reviews[puzzle.id].stage, 0);
+    }
+
+    #[test]
+    fn a_wrong_clock_does_not_lose_a_review() {
+        let puzzle = &all_puzzles()[0];
+        let mut rng = Rng::from_seed(1);
+        let now = 1_700_000_000;
+        let saved = format!("900;All;{0};{0}:0:{1}", puzzle.id, u64::MAX);
+        let mut trainer = Trainer::from_text(&saved);
+        assert_eq!(trainer.next(now, &mut rng), Some(0));
+        // Noted with the clock ten years ahead.
+        trainer.record(puzzle, false, now + 3_650 * DAY);
+        assert_eq!(trainer.review_counts(now), (1, 1));
+        trainer.record(puzzle, true, now);
+        assert_eq!(trainer.review_counts(now), (1, 0));
+        assert_eq!(trainer.review_counts(now + DAY), (1, 1));
+    }
+
+    #[test]
+    fn hints_are_true_on_every_turn() {
+        let mut on_theme = BTreeMap::new();
+        for p in all_puzzles() {
+            let mut shown = false;
+            for (ply, (pos, mv)) in play_through(p).into_iter().enumerate().skip(1).step_by(2) {
+                let hint = p.hint(ply, &pos).en;
+                let captures = pos.piece_at(mv.to).is_some() || mv.is_en_passant;
+                let after = pos.make_move_unchecked(mv);
+                shown |= hint == p.theme.idea().en;
+                assert_eq!(hint == PuzzleTheme::MateIn1.idea().en, is_mate(&after), "{}", p.id);
+                if is_mate(&after) {
+                    continue;
+                }
+                assert_eq!(hint == IN_CHECK.en, pos.is_in_check(pos.side_to_move), "{}", p.id);
+                let talks_of_captures = [
+                    PuzzleTheme::HangingPiece.idea().en,
+                    PuzzleTheme::CapturingDefender.idea().en,
+                    WINNING_CAPTURE.en,
+                ];
+                assert!(!talks_of_captures.contains(&hint) || captures, "{} {ply}: {hint}", p.id);
+                assert!(hint != STRONG_CHECK.en || after.is_in_check(after.side_to_move));
+            }
+            let (yes, all) = on_theme.entry(format!("{:?}", p.theme)).or_insert((0, 0));
+            *yes += usize::from(shown);
+            *all += 1;
+        }
+        println!("{on_theme:?}");
+        for (theme, (yes, all)) in on_theme {
+            assert!(yes * 10 >= all * 8, "the idea of {theme} shows up only in {yes} of {all}");
+        }
     }
 
     #[test]
@@ -454,6 +628,16 @@ mod tests {
             trainer.record(p, true, 0);
         }
         assert_eq!(trainer.next(0, &mut rng), None);
+        assert_eq!(trainer.next_reviews(0), None);
+
+        // What is left to review waits for its time, even with nothing else to do.
+        let missed = all_puzzles().iter().find(|p| p.theme == PuzzleTheme::Skewer).unwrap();
+        trainer.record(missed, false, 1_000);
+        assert_eq!(trainer.next(1_000, &mut rng), None);
+        assert_eq!(trainer.next_reviews(1_000), Some((1, REVIEW_AFTER[0])));
+        trainer.record(missed, true, 1_001);
+        assert_eq!(trainer.reviews[missed.id].stage, 0, "a review ahead of time counts for nothing");
+        assert!(trainer.next(1_000 + REVIEW_AFTER[0], &mut rng).is_some());
         trainer.theme = None;
         assert!(trainer.next(0, &mut rng).is_some());
     }

@@ -4,6 +4,7 @@ use std::fmt::Debug;
 
 use eframe::Storage;
 
+use super::fit::USER_ZOOM;
 use super::theme::ThemeKind;
 use super::ChessAcademyApp;
 use crate::games::checkers::checkers_lessons;
@@ -23,6 +24,7 @@ const KEY_DIFFICULTY: &str = "difficulty";
 const KEY_VIEW_3D: &str = "view_3d";
 const KEY_COACH: &str = "coach_overlays";
 const KEY_SAFE_DOTS: &str = "safe_dots";
+const KEY_ZOOM: &str = "user_zoom";
 
 /// Ids of every lesson in the five games.
 fn lesson_ids() -> impl Iterator<Item = &'static str> {
@@ -65,6 +67,11 @@ impl ChessAcademyApp {
         app.view_3d = flag(s, KEY_VIEW_3D).unwrap_or(app.view_3d);
         app.show_coach_overlays = flag(s, KEY_COACH).unwrap_or(app.show_coach_overlays);
         app.show_safe_dots = flag(s, KEY_SAFE_DOTS).unwrap_or(app.show_safe_dots);
+        if let Some(zoom) = s.get_string(KEY_ZOOM).and_then(|z| z.parse::<f32>().ok()) {
+            if zoom.is_finite() {
+                app.user_zoom = zoom.clamp(USER_ZOOM.0, USER_ZOOM.1);
+            }
+        }
         app
     }
 
@@ -79,6 +86,7 @@ impl ChessAcademyApp {
         s.set_string(KEY_VIEW_3D, self.view_3d.to_string());
         s.set_string(KEY_COACH, self.show_coach_overlays.to_string());
         s.set_string(KEY_SAFE_DOTS, self.show_safe_dots.to_string());
+        s.set_string(KEY_ZOOM, self.user_zoom.to_string());
     }
 }
 
@@ -120,6 +128,7 @@ mod tests {
         app.view_3d = false;
         app.show_coach_overlays = false;
         app.show_safe_dots = false;
+        app.user_zoom = 1.25;
         let mut disk = Memory::default();
         app.store(&mut disk);
 
@@ -128,6 +137,7 @@ mod tests {
         assert_eq!((back.lang, back.difficulty), (Lang::Ja, Difficulty::Master));
         assert_eq!(back.theme, app.theme);
         assert_eq!(back.trainer, app.trainer);
+        assert_eq!(back.user_zoom, 1.25);
         assert!(!back.view_3d && !back.show_coach_overlays && !back.show_safe_dots);
     }
 
@@ -137,9 +147,11 @@ mod tests {
         disk.set_string(KEY_LESSONS, "gone_lesson,,tac_pin".into());
         disk.set_string(KEY_LANG, "Klingon".into());
         disk.set_string(KEY_VIEW_3D, "maybe".into());
+        disk.set_string(KEY_ZOOM, "inf".into());
         let app = ChessAcademyApp::restored(Some(&disk));
         assert_eq!(app.completed_lessons, HashSet::from(["tac_pin"]));
         assert_eq!(app.lang, ChessAcademyApp::new().lang);
         assert!(app.view_3d);
+        assert_eq!(app.user_zoom, 1.0);
     }
 }

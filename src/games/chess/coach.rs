@@ -383,9 +383,12 @@ fn explain_reply(
         return Some(Reason::Allows { san: after.move_to_san(reply), tactic });
     };
     let won = tactics::captured_piece(before, played).map(|p| p.kind);
-    let net = tactics::exchange_gain(after, reply) - won.map_or(0, |k| k.value_cp());
+    let net = tactics::exchange_gain(after, reply) - tactics::immediate_gain(before, played);
     if net < tactics::WORTH_TELLING {
         return None; // An even trade: the problem lies elsewhere.
+    }
+    if played.promotion.is_some() && victim.sq == played.to {
+        return None; // "You lose your queen" would be misleading: it was a pawn a move ago.
     }
     let blame = if victim.sq == played.to {
         won.map_or(Blame::Moved, |won| Blame::BadTrade { won })
@@ -534,25 +537,19 @@ fn file_free_of_own_pawns(pos: &Position, mv: ChessMove) -> bool {
     })
 }
 
-/// Returns squares holding `color`'s pieces that are attacked by the opponent and undefended.
+/// Squares of `color`'s pieces that the opponent could take for free if it were their turn.
 pub fn find_hanging_squares(pos: &Position, color: Color) -> Vec<u8> {
-    let enemy = color.opposite();
-    let mut hanging = Vec::new();
-    for sq in 0..64u8 {
-        let Some(p) = pos.piece_at(sq) else {
-            continue;
-        };
-        if p.color != color || p.kind == PieceKind::King {
-            continue;
-        }
-        let attacked = pos.square_attacked_by(sq, enemy);
-        if !attacked {
-            continue;
-        }
-        let defended = pos.square_attacked_by(sq, color);
-        if !defended {
-            hanging.push(sq);
-        }
+    let mut theirs = pos.clone();
+    if pos.side_to_move == color {
+        theirs.side_to_move = color.opposite();
+        theirs.en_passant = None;
     }
-    hanging
+    (0..64u8)
+        .filter(|&sq| {
+            pos.piece_at(sq).is_some_and(|p| p.color == color && p.kind != PieceKind::King)
+                // Quick check first, as this runs on every frame.
+                && pos.square_attacked_by(sq, color.opposite())
+                && tactics::can_be_captured_for_free(&theirs, sq)
+        })
+        .collect()
 }

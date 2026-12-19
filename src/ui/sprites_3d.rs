@@ -5,6 +5,7 @@
 //! Checkers marbles, and biconvex Go/Gomoku stones on startup, and again at a larger size if the
 //! window needs it.
 
+use std::sync::Mutex;
 use std::thread;
 
 use eframe::egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureOptions, Vec2};
@@ -38,7 +39,7 @@ impl SpriteImages {
         ((piece / 32.0).ceil() as usize * 32).clamp(Self::MIN_SIZE, 640)
     }
 
-    /// Renders everything in parallel. Takes a while at the larger sizes.
+    /// Renders everything, using all processors but one. Takes a while at the larger sizes.
     pub fn render(size: usize) -> Self {
         let checker_size = size * 7 / 10;
         let stone_size = size * 11 / 20;
@@ -70,19 +71,27 @@ impl SpriteImages {
             renders.push(Box::new(move || (stone_size, render_stone_rgba(stone, stone_size))));
         }
 
-        let images = thread::scope(|s| {
-            let threads: Vec<_> = renders
-                .into_iter()
-                .map(|render| {
-                    s.spawn(move || {
-                        let (size, rgba) = render();
-                        ColorImage::from_rgba_unmultiplied([size, size], &rgba)
-                    })
-                })
-                .collect();
-            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        // One processor stays free for the window.
+        let workers = thread::available_parallelism().map_or(1, |n| n.get() - 1);
+        let workers = workers.clamp(1, renders.len());
+        let queue = Mutex::new(renders.into_iter().enumerate());
+        let mut images = thread::scope(|s| {
+            let work = || {
+                let mut done = Vec::new();
+                loop {
+                    let next = queue.lock().unwrap().next();
+                    let Some((i, render)) = next else {
+                        return done;
+                    };
+                    let (size, rgba) = render();
+                    done.push((i, ColorImage::from_rgba_unmultiplied([size, size], &rgba)));
+                }
+            };
+            let threads: Vec<_> = (0..workers).map(|_| s.spawn(work)).collect();
+            threads.into_iter().flat_map(|t| t.join().unwrap()).collect::<Vec<_>>()
         });
-        Self { images }
+        images.sort_unstable_by_key(|(i, _)| *i);
+        Self { images: images.into_iter().map(|(_, image)| image).collect() }
     }
 }
 

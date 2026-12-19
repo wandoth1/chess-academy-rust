@@ -12,7 +12,7 @@ use crate::games::chess::puzzles::{all_puzzles, Puzzle, PuzzleTheme};
 use crate::games::chess::reasons::{look_at, Reason};
 use crate::games::chess::tactics::{self, Placed, Tactic};
 use crate::games::chess::{ai, coach};
-use crate::games::AppMode;
+use crate::games::{AppMode, GameKind};
 use crate::i18n::{Lang, LocalizedText, UiText};
 use crate::ltext;
 use crate::util::Rng;
@@ -32,6 +32,8 @@ pub(super) struct PuzzleRun {
     clean: bool,
     recorded: bool,
     hints: u8,
+    /// What to look for this turn, once a hint is asked for.
+    idea: Option<LocalizedText>,
     was_review: bool,
     feedback: Feedback,
     /// Works out why a wrong move fails, or what the right one does.
@@ -56,6 +58,7 @@ impl PuzzleRun {
             clean: true,
             recorded: false,
             hints: 0,
+            idea: None,
             was_review,
             feedback: Feedback::None,
             explanation: None,
@@ -138,7 +141,28 @@ const THEME_DONE: LocalizedText = ltext!(
     "このテーマは終了です！別のテーマを選びましょう。",
     "你已完成这个主题！请选择另一个。"
 );
+/// Followed by the number of exercises and the time until the first one.
+const THEME_WAITS: LocalizedText = ltext!(
+    "You have seen every exercise here. Some will come back for review.",
+    "Ya has visto todos los ejercicios de aquí. Algunos volverán para repasarlos.",
+    "ここの問題はすべて見ました。いくつかは復習のためにまた出ます。",
+    "这里的练习你都做过了。其中一些会再次出现供你复习。"
+);
+const FIRST_ONE_IN: LocalizedText =
+    ltext!("First one in", "El primero, en", "最初の復習まで", "距离第一题");
 const NEXT: LocalizedText = ltext!("Next exercise", "Siguiente ejercicio", "次の問題", "下一题");
+
+/// "10 min", "5 h", "3 d".
+fn short_time(seconds: u64, lang: Lang) -> String {
+    let minutes = seconds.div_ceil(60).max(1);
+    let (amount, [western, ja, zh]) = match minutes {
+        0..=90 => (minutes, ["min", "分", "分钟"]),
+        91..=2_160 => ((minutes + 30) / 60, ["h", "時間", "小时"]),
+        _ => ((minutes + 720) / 1_440, ["d", "日", "天"]),
+    };
+    let unit = LocalizedText::new(western, western, ja, zh).get(lang);
+    format!("{amount} {unit}")
+}
 
 const GREEN: Color32 = Color32::from_rgb(46, 204, 113);
 const ORANGE: Color32 = Color32::from_rgb(245, 130, 56);
@@ -189,7 +213,9 @@ impl ChessAcademyApp {
 
     /// Plays the opponent's moves when their time comes, and picks up explanations.
     pub(super) fn poll_puzzle(&mut self, ctx: &egui::Context) {
-        if self.mode != AppMode::Academy || !self.puzzles_open {
+        // In any other place, the chess board holds something else. Coming back sets the exercise
+        // up again.
+        if self.mode != AppMode::Academy || self.game != GameKind::Chess || !self.puzzles_open {
             return;
         }
         let Some(run) = &mut self.puzzle else {
@@ -214,8 +240,10 @@ impl ChessAcademyApp {
         let uci = run.puzzle().moves[run.ply];
         run.ply += 1;
         run.opponent_moves_at = None;
-        let mv = self.chess_pos.find_legal_move_uci(uci).expect("legal puzzle move");
-        self.play_on_puzzle_board(mv);
+        match self.chess_pos.find_legal_move_uci(uci) {
+            Some(mv) => self.play_on_puzzle_board(mv),
+            None => self.resume_puzzle(), // Not its position, so start again.
+        }
         ctx.request_repaint();
     }
 
@@ -273,6 +301,7 @@ impl ChessAcademyApp {
         run.feedback = Feedback::None;
         run.reason = None;
         run.explanation = None;
+        run.idea = Some(run.puzzle().hint(run.ply, &self.chess_pos));
         if run.hints == 3 {
             let uci = run.puzzle().moves[run.ply];
             self.chess_hint_arrow = self.chess_pos.find_legal_move_uci(uci).map(|m| (m.from, m.to));
@@ -326,7 +355,18 @@ impl ChessAcademyApp {
 
         card_frame(palette).show(ui, |ui| {
             let Some(run) = &self.puzzle else {
-                ui.label(RichText::new(THEME_DONE.get(lang)).strong().size(15.0));
+                let Some((count, wait)) = self.trainer.next_reviews(now_secs()) else {
+                    ui.label(RichText::new(THEME_DONE.get(lang)).strong().size(15.0));
+                    return;
+                };
+                if wait == 0 {
+                    self.next_puzzle();
+                    return;
+                }
+                ui.label(RichText::new(THEME_WAITS.get(lang)).strong().size(15.0));
+                let first = format!("{}: {}", FIRST_ONE_IN.get(lang), short_time(wait, lang));
+                ui.label(format!("{}: {count}  ·  {first}", TO_REVIEW.get(lang)));
+                ui.ctx().request_repaint_after(Duration::from_secs(wait.min(30)));
                 return;
             };
             let puzzle = run.puzzle();
@@ -387,8 +427,8 @@ impl ChessAcademyApp {
                     }
                 }
             }
-            if run.hints >= 1 {
-                ui.label(RichText::new(puzzle.theme.idea().get(lang)).size(13.0));
+            if let Some(idea) = run.idea.filter(|_| run.hints >= 1) {
+                ui.label(RichText::new(idea.get(lang)).size(13.0));
             }
             if run.hints >= 2 {
                 if let Some(piece) = self.piece_to_move(run) {
@@ -574,5 +614,30 @@ mod tests {
             }
         }
         assert!(named * 2 > total, "only {named} of {total} forks were recognized");
+    }
+
+    #[test]
+    fn waiting_times_are_short_and_round() {
+        let shown = [1, 600, 3 * 3_600, 86_400, 3 * 86_400, 7 * 86_400 - 5];
+        let texts = shown.map(|s| short_time(s, Lang::Es));
+        assert_eq!(texts, ["1 min", "10 min", "3 h", "24 h", "3 d", "7 d"]);
+    }
+
+    #[test]
+    fn the_opponent_only_moves_on_the_board_of_the_exercise() {
+        let mut app = open(first_with(PuzzleTheme::Pin));
+        app.next_puzzle();
+        // The exercise is left halfway, and the academy visited again for another game: the chess
+        // board holds the game in progress.
+        app.enter_play_mode();
+        app.game = GameKind::Go;
+        app.enter_academy_mode();
+        opponent_moves(&mut app);
+        assert_eq!(app.chess_pos.to_fen(), Position::starting().to_fen());
+        app.game = GameKind::Chess;
+        app.resume_chess_academy();
+        opponent_moves(&mut app);
+        solve(&mut app);
+        assert_eq!(app.puzzle.as_ref().unwrap().feedback, Feedback::Solved);
     }
 }

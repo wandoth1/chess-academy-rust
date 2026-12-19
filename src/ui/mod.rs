@@ -8,6 +8,7 @@ pub mod sprites_3d;
 pub mod theme;
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
 
@@ -56,8 +57,14 @@ pub struct ChessAcademyApp {
     /// Size of the sprites in use or on their way.
     sprites_size: usize,
     sprites_job: Option<Job<SpriteImages>>,
-    /// Zoom chosen for the size of the window, once it is known.
+    /// Size that the sprites should have for the current window, and since when.
+    sprites_wanted: (usize, Instant),
+    /// Zoom in use, once the size of the window is known.
     zoom: Option<f32>,
+    /// What the player's own zoom (Ctrl and + or -) multiplies the one for the window by.
+    user_zoom: f32,
+    /// Smallest window asked for, and the scale of the monitor it was asked on.
+    min_window: Option<(Vec2, f32)>,
 
     // --- Chess state ---
     chess_pos: Position,
@@ -155,7 +162,10 @@ impl ChessAcademyApp {
             sprites: None,
             sprites_size: 0,
             sprites_job: None,
+            sprites_wanted: (0, Instant::now()),
             zoom: None,
+            user_zoom: 1.0,
+            min_window: None,
 
             chess_pos: Position::starting(),
             chess_undo: Vec::new(),
@@ -458,6 +468,8 @@ impl ChessAcademyApp {
         self.chess_uci_history = prev_uci;
         self.chess_last_move = prev_last;
         self.chess_selected = None;
+        self.chess_dragging = None;
+        self.chess_promo_pending = None;
         self.chess_coach_job = None;
         self.chess_hint_job = None;
         self.chess_hint_arrow = self
@@ -937,6 +949,12 @@ impl eframe::App for ChessAcademyApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.draw(ctx);
+    }
+}
+
+impl ChessAcademyApp {
+    fn draw(&mut self, ctx: &egui::Context) {
         self.poll_chess_ai(ctx);
         self.poll_chess_coach(ctx);
         self.poll_board_ais(ctx);
@@ -1236,7 +1254,10 @@ impl eframe::App for ChessAcademyApp {
 
         if let Some(mv) = pending_promo_mv {
             self.chess_promo_pending = None;
-            self.apply_chess_player_move(mv);
+            // The panel may have changed the board in this very frame.
+            if self.chess_pos.generate_legal_moves().contains(&mv) {
+                self.apply_chess_player_move(mv);
+            }
         } else if pending_chess_action != ChessBoardAction::None {
             self.handle_chess_action(pending_chess_action);
         }
@@ -1874,6 +1895,8 @@ fn card_frame(palette: theme::Palette) -> egui::Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::games::chess::board::sq_index;
+    use eframe::egui::{Pos2, Rect};
     use std::thread;
 
     fn play(app: &mut ChessAcademyApp, uci: &str) {
@@ -1995,5 +2018,69 @@ mod tests {
         play(&mut app, "a2a4");
         app.new_chess_game();
         assert!(app.chess_coach_job.is_none());
+    }
+
+    #[test]
+    fn taking_a_move_back_forgets_the_promotion_under_way() {
+        let mut app = ChessAcademyApp::new();
+        app.chess_pos = Position::from_fen("7k/8/P7/8/8/8/8/6K1 w - - 0 55").unwrap();
+        play(&mut app, "a6a7");
+        app.chess_ai_job = None;
+        app.chess_pos = app.chess_pos.make_move_unchecked(app.chess_pos.find_legal_move_uci("h8g7").unwrap());
+        assert!(app.try_chess_move(sq_index(0, 6), sq_index(0, 7)));
+        assert!(app.chess_promo_pending.is_some());
+        app.undo_chess_move();
+        assert!(app.chess_promo_pending.is_none());
+    }
+
+    /// Runs the whole interface for one frame in a window of that many points.
+    fn frame(app: &mut ChessAcademyApp, ctx: &egui::Context, size: Vec2, events: Vec<egui::Event>) {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(input, |ctx| app.draw(ctx));
+    }
+
+    #[test]
+    fn a_window_that_starts_minimized_does_not_crash() {
+        let ctx = egui::Context::default();
+        let mut app = ChessAcademyApp::new();
+        frame(&mut app, &ctx, Vec2::new(160.0, 28.0), Vec::new());
+        frame(&mut app, &ctx, fit::DESIGN_SIZE, Vec::new());
+    }
+
+    #[test]
+    fn a_click_on_the_side_panel_does_not_reach_the_board_behind() {
+        let ctx = egui::Context::default();
+        let mut app = ChessAcademyApp::new();
+        app.view_3d = false;
+        // So narrow that the board does not fit beside the panel.
+        let size = Vec2::new(490.0, 500.0);
+        for _ in 0..3 {
+            frame(&mut app, &ctx, size, Vec::new());
+        }
+        let mut on_board = 0;
+        for x in (0..490).step_by(20) {
+            for y in (60..500).step_by(40) {
+                let pos = Pos2::new(x as f32, y as f32);
+                let click = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                };
+                frame(&mut app, &ctx, size, vec![egui::Event::PointerMoved(pos)]);
+                frame(&mut app, &ctx, size, vec![click(true)]);
+                let on_panel = x > 200;
+                assert!(!on_panel || app.chess_selected.is_none(), "{pos:?}");
+                on_board += usize::from(app.chess_selected.is_some());
+                frame(&mut app, &ctx, size, vec![click(false)]);
+                app.new_chess_game();
+                app.mode = AppMode::PlayVsAi;
+            }
+        }
+        assert!(on_board > 0, "the part of the board in sight must still work");
     }
 }

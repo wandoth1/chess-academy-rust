@@ -2,6 +2,7 @@ use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Painter, Pos2, Rec
 
 use crate::games::chess::ai;
 use crate::games::chess::board::{sq_file, sq_index, sq_rank, ChessMove, Color, Piece, PieceKind, Position};
+use crate::games::chess::tactics;
 use crate::ui::sprites_3d::Sprites3D;
 use crate::ui::theme::Palette;
 
@@ -193,7 +194,8 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
     };
 
     let pointer_pos = ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.latest_pos()));
-    let hover_sq = pointer_pos.and_then(pos_to_sq);
+    // Not under the side panel or a menu.
+    let hover_sq = pointer_pos.filter(|_| response.contains_pointer()).and_then(pos_to_sq);
 
     // Draw luxury beveled 3D board slab & ambient desk drop shadow.
     let (pad_u, pad_v) = board_padding(opts.view_3d);
@@ -341,8 +343,7 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
 
             let dot_color = if opts.show_safe_dots {
                 let after = opts.pos.make_move_unchecked(*mv);
-                let attacked = after.square_attacked_by(mv.to, after.side_to_move);
-                if attacked {
+                if tactics::can_be_captured(&after, mv.to) {
                     Color32::from_rgba_unmultiplied(238, 76, 66, 210)
                 } else {
                     Color32::from_rgba_unmultiplied(46, 208, 124, 215)
@@ -462,10 +463,11 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
         if primary_released && opts.dragging_sq.is_some() {
             let release_sq = ui
                 .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+                .filter(|_| response.contains_pointer())
                 .and_then(pos_to_sq);
             return ChessBoardAction::Release(release_sq);
         }
-        if primary_pressed {
+        if primary_pressed && pressed_on(&response) {
             if let Some(pos) = ui.input(|i| i.pointer.press_origin().or_else(|| i.pointer.hover_pos())) {
                 if let Some(sq) = pos_to_sq(pos) {
                     return ChessBoardAction::Press(sq);
@@ -475,6 +477,11 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
     }
 
     ChessBoardAction::None
+}
+
+/// Whether a press belongs to `board` and not to the side panel, a menu or a window over it.
+pub fn pressed_on(board: &egui::Response) -> bool {
+    board.is_pointer_button_down_on() || board.clicked()
 }
 
 #[inline]

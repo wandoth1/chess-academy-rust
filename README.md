@@ -5,7 +5,7 @@ An interactive native desktop **Chess & East Asian Board Games Academy** built i
 ## Highlights
 
 - **5 Board Games in One Native App**
-  - **Chess** (full FIDE rules: castling, en passant, promotion, stalemate, threefold repetition, 50-move rule, insufficient material, SAN notation)
+  - **Chess** (full FIDE rules: castling, en passant, promotion, stalemate, insufficient material, SAN notation; to keep it simple, threefold repetition and the 50-move rule end the game without having to claim the draw)
   - **Checkers (8×8)** (mandatory captures, multi-jump chains, king promotion)
   - **Chinese Checkers** (authentic 121-hole 6-pointed star, BFS multi-hop chain jumps)
   - **Go 9×9 (Igo / Weiqi)** (liberties, group captures, suicide prevention, Ko rule, Chinese area scoring with 5.5 komi, Atari alerts)
