@@ -339,3 +339,118 @@ fn chess_3d_projection_round_trip() {
         }
     }
 }
+
+#[test]
+fn coach_never_praises_an_error() {
+    use crate::games::chess::coach::MoveQuality;
+    // (moves already played, error to grade)
+    let errors: [(&[&str], &str); 4] = [
+        (&["e2e4", "e7e5", "g1f3", "d7d6"], "f1a6"), // bishop for free
+        (&["e2e4", "e7e5", "d1h5", "b8c6"], "h5f7"), // queen for a pawn, with check
+        (&["e2e4", "e7e5", "g1f3", "b8c6"], "f3e5"), // knight for a pawn
+        (&["e2e4", "e7e5", "a2a4", "d7d5"], "a1a3"), // rook into the bishop's diagonal
+    ];
+    for (before, error) in errors {
+        let mut pos = Position::starting();
+        let mut history: Vec<String> = Vec::new();
+        for uci in before {
+            pos = pos.make_move_unchecked(pos.find_legal_move_uci(uci).unwrap());
+            history.push(uci.to_string());
+        }
+        history.push(error.to_string());
+        let mv = pos.find_legal_move_uci(error).unwrap();
+        for lang in Lang::ALL {
+            let fb = coach::evaluate_player_move(&pos, mv, &history, lang);
+            assert!(
+                matches!(fb.quality, MoveQuality::Mistake | MoveQuality::Blunder),
+                "{error} graded {:?}",
+                fb.quality
+            );
+            for praise in ["¡Buen", "¡Captura activa", "¡Jaque directo", "Solid", "Good ", "Active capture", "Strong forcing"] {
+                assert!(!fb.message.contains(praise), "{error}: {}", fb.message);
+            }
+        }
+    }
+}
+
+#[test]
+fn spanish_notation_uses_spanish_piece_letters() {
+    use crate::games::chess::board::localize_san;
+    for (en, es) in [("Nf3", "Cf3"), ("Bxc6+", "Axc6+"), ("Rad1", "Tad1"), ("Kb1", "Rb1"), ("bxa8=Q#", "bxa8=D#"), ("O-O-O", "O-O-O"), ("e4", "e4")] {
+        assert_eq!(localize_san(en, Lang::Es), es);
+        assert_eq!(localize_san(en, Lang::En), en);
+    }
+}
+
+#[test]
+fn chinese_checkers_win_rules() {
+    use crate::games::chinese_checkers::{is_north_home, CcStatus};
+    let start = CcBoard::new();
+    assert_eq!(start.status(), CcStatus::Ongoing);
+
+    // `own` South marbles in the goal, the rest of it still held by North.
+    let goal = |own: usize| {
+        let mut b = CcBoard::empty(CcPlayer::South);
+        for (i, h) in all_holes().into_iter().filter(|h| is_north_home(*h)).enumerate() {
+            b.marbles.insert(h, if i < own { CcPlayer::South } else { CcPlayer::North });
+        }
+        b.status()
+    };
+    assert_eq!(goal(10), CcStatus::Won(CcPlayer::South));
+    assert_eq!(goal(8), CcStatus::Won(CcPlayer::South));
+    assert_eq!(goal(7), CcStatus::Ongoing);
+}
+
+/// Runs `games` games of the stronger level against the weaker one, half of them moving first,
+/// and returns how many the stronger one won. `play(first, second)` tells who won.
+fn wins_of(strong: Difficulty, weak: Difficulty, games: usize, play: fn(Difficulty, Difficulty) -> Option<bool>) -> usize {
+    let threads: Vec<_> = (0..games)
+        .map(|i| {
+            std::thread::spawn(move || {
+                if i % 2 == 0 {
+                    play(strong, weak) == Some(true)
+                } else {
+                    play(weak, strong) == Some(false)
+                }
+            })
+        })
+        .collect();
+    threads.into_iter().map(|t| t.join().unwrap()).filter(|&won| won).count()
+}
+
+#[test]
+fn harder_chinese_checkers_levels_play_better() {
+    let wins = wins_of(Difficulty::Master, Difficulty::Novice, 8, |south, north| {
+        use crate::games::chinese_checkers::CcStatus;
+        let mut board = CcBoard::new();
+        for _ in 0..300 {
+            if let CcStatus::Won(winner) = board.status() {
+                return Some(winner == CcPlayer::South);
+            }
+            let level = if board.turn == CcPlayer::South { south } else { north };
+            board = board.apply_move(&board.choose_ai_move(level).expect("a move"));
+        }
+        None
+    });
+    assert!(wins >= 7, "Master won only {wins} of 8 against Novice");
+}
+
+#[test]
+fn harder_go_levels_play_better() {
+    let wins = wins_of(Difficulty::Tactical, Difficulty::Novice, 8, |black, white| {
+        let mut board = GoBoard::new();
+        for _ in 0..120 {
+            if board.is_over() {
+                break;
+            }
+            let level = if board.turn == Stone::Black { black } else { white };
+            board = match board.choose_ai_move(level) {
+                Some((r, c)) => board.play(r, c).expect("the AI only plays legal moves"),
+                None => board.pass(),
+            };
+        }
+        let score = board.score();
+        Some(score.black_total() > score.white_total())
+    });
+    assert!(wins >= 6, "Tactical won only {wins} of 8 against Novice");
+}

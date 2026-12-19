@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::games::Difficulty;
 use crate::i18n::LocalizedText;
 use crate::ltext;
+use crate::util::Rng;
 
 /// Axial hex coordinate (q, r) with implicit s = -q - r.
 pub type Hex = (i8, i8);
@@ -200,22 +201,18 @@ impl CcBoard {
         next
     }
 
+    /// A player wins by filling the goal triangle. One or two rival marbles that never left it
+    /// count as filled holes; otherwise a forgotten marble would keep the game from ever ending.
     pub fn status(&self) -> CcStatus {
-        let south_in_goal = self
-            .marbles
-            .iter()
-            .filter(|(h, p)| **p == CcPlayer::South && is_north_home(**h))
-            .count();
-        if south_in_goal == 10 {
-            return CcStatus::Won(CcPlayer::South);
-        }
-        let north_in_goal = self
-            .marbles
-            .iter()
-            .filter(|(h, p)| **p == CcPlayer::North && is_south_home(**h))
-            .count();
-        if north_in_goal == 10 {
-            return CcStatus::Won(CcPlayer::North);
+        for player in [CcPlayer::South, CcPlayer::North] {
+            let in_goal = |h: &Hex| match player {
+                CcPlayer::South => is_north_home(*h),
+                CcPlayer::North => is_south_home(*h),
+            };
+            let filled = self.marbles.keys().filter(|h| in_goal(h)).count();
+            if filled == 10 && self.progress_count(player) >= 8 {
+                return CcStatus::Won(player);
+            }
         }
         CcStatus::Ongoing
     }
@@ -244,39 +241,128 @@ impl CcBoard {
         dist_to_goal * 10.0 + x.abs() * 0.6
     }
 
+    /// How much a move advances its owner, with small bonuses for long chains and stragglers.
+    fn move_gain(player: CcPlayer, mv: &CcMove) -> f32 {
+        let before = Self::marble_score(player, mv.from());
+        let mut gain = before - Self::marble_score(player, mv.to());
+        // Bonus for longer chain jumps (teaches exciting momentum).
+        if mv.path.len() > 2 {
+            gain += (mv.path.len() as f32 - 2.0) * 1.5;
+        }
+        // Prefer moving straggler marbles forward instead of leaving one behind.
+        if before > 110.0 && gain > 0.0 {
+            gain += 4.0;
+        }
+        gain
+    }
+
+    /// How far `player` is from finishing; smaller is better. Being a property of the board, not of
+    /// the move, it gives plans nothing to gain from going in circles.
+    fn remaining(&self, player: CcPlayer) -> f32 {
+        let in_goal = |h: Hex| match player {
+            CcPlayer::South => is_north_home(h),
+            CcPlayer::North => is_south_home(h),
+        };
+        let mine = || self.marbles.iter().filter(|(_, p)| **p == player).map(|(h, _)| *h);
+        // Squaring part of the distance makes marbles left far behind weigh more, so none is
+        // forgotten at the start and trapped there by the arriving opponent.
+        let mut total: f32 = mine()
+            .map(|h| {
+                let score = Self::marble_score(player, h);
+                score + 0.003 * score * score
+            })
+            .sum();
+
+        // Every marble must end in a goal hole that is still free, so marbles already home have to
+        // leave the nearest ones open for the last to arrive.
+        let free: Vec<Hex> = all_holes()
+            .into_iter()
+            .filter(|h| in_goal(*h) && !self.marbles.contains_key(h))
+            .collect();
+        for (q, r) in mine().filter(|&h| !in_goal(h)) {
+            let nearest = free.iter().map(|&(fq, fr)| {
+                let (dq, dr) = (fq - q, fr - r);
+                dq.abs().max(dr.abs()).max((dq + dr).abs())
+            });
+            total += 15.0 * nearest.min().unwrap_or(0) as f32;
+        }
+        total
+    }
+
+    /// Best advance `player` can reach with `turns` more moves of their own, looking only at the
+    /// `width` most promising moves each turn. Later turns count slightly less, so the AI takes a
+    /// good jump now rather than promising it for later.
+    fn best_follow_up(&self, player: CcPlayer, turns: u8, width: usize) -> f32 {
+        if self.status() == CcStatus::Won(player) {
+            return 100.0; // Nothing beats finishing, and the sooner the better.
+        }
+        if turns == 0 {
+            return 0.0;
+        }
+        let mut board = self.clone();
+        board.turn = player;
+        let best = board
+            .ranked_moves()
+            .into_iter()
+            .take(width)
+            .map(|(mv, _)| {
+                let next = board.apply_move(&mv);
+                board.remaining(player) - next.remaining(player)
+                    + 0.9 * next.best_follow_up(player, turns - 1, width)
+            })
+            .fold(f32::NEG_INFINITY, f32::max);
+        if best.is_finite() {
+            best
+        } else {
+            0.0
+        }
+    }
+
+    /// All legal moves with their immediate gain, best first.
+    fn ranked_moves(&self) -> Vec<(CcMove, f32)> {
+        let mut moves: Vec<(CcMove, f32)> = self
+            .legal_moves()
+            .into_iter()
+            .map(|mv| {
+                let gain = Self::move_gain(self.turn, &mv);
+                (mv, gain)
+            })
+            .collect();
+        moves.sort_by(|a, b| b.1.total_cmp(&a.1));
+        moves
+    }
+
+    /// Novice often picks a lesser move, Club takes the biggest advance, and Tactical and Master
+    /// plan one and two more of their own turns ahead.
     pub fn choose_ai_move(&self, difficulty: Difficulty) -> Option<CcMove> {
-        let moves = self.legal_moves();
-        if moves.is_empty() {
-            return None;
-        }
-        let player = self.turn;
-        let mut best_mv = moves[0].clone();
-        let mut best_gain = f32::NEG_INFINITY;
-
-        for mv in &moves {
-            let before = Self::marble_score(player, mv.from());
-            let after = Self::marble_score(player, mv.to());
-            let mut gain = before - after;
-
-            // Bonus for longer chain jumps (teaches exciting momentum).
-            if mv.path.len() > 2 {
-                gain += (mv.path.len() as f32 - 2.0) * 1.5;
+        let moves = self.ranked_moves();
+        let turns_ahead = match difficulty {
+            Difficulty::Novice => {
+                let mut rng = Rng::from_entropy();
+                let pick = if rng.gen_range(100) < 50 { rng.gen_range(moves.len().div_ceil(2)) } else { 0 };
+                return moves.into_iter().nth(pick).map(|(mv, _)| mv);
             }
-            // Prefer moving straggler marbles forward instead of leaving one behind.
-            let is_straggler = before > 110.0;
-            if is_straggler && gain > 0.0 {
-                gain += 4.0;
-            }
-            // Slightly reduce greed on Novice.
-            if difficulty == Difficulty::Novice {
-                gain *= 0.9;
-            }
-            if gain > best_gain {
-                best_gain = gain;
-                best_mv = mv.clone();
-            }
-        }
-        Some(best_mv)
+            Difficulty::Club => return moves.into_iter().next().map(|(mv, _)| mv),
+            Difficulty::Tactical => 1,
+            Difficulty::Master => 2,
+        };
+        moves
+            .into_iter()
+            .map(|(mv, _)| {
+                let next = self.apply_move(&mv);
+                let total = self.remaining(self.turn) - next.remaining(self.turn)
+                    + 0.9 * next.best_follow_up(self.turn, turns_ahead, 12);
+                // Master also hinders the opponent. The small weight matters: a larger one makes it
+                // block holes for ever instead of finishing the game.
+                let hindrance = if difficulty == Difficulty::Master {
+                    0.2 * next.best_follow_up(next.turn, turns_ahead, 8)
+                } else {
+                    0.0
+                };
+                (mv, total - hindrance)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(mv, _)| mv)
     }
 
     pub fn best_hint(&self) -> Option<CcMove> {

@@ -1,6 +1,6 @@
 [package]
 name = "chess-academy-rust"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Interactive Chess & East Asian Board Games Academy in Rust with AI Coach and multi-language UI"
 license = "MIT"
@@ -10,5 +10,9 @@ default-run = "chess-academy"
 name = "chess-academy"
 path = "src/main.rs"
 
+# Unoptimized, the AIs and the 3D pieces are too slow to play or test.
+[profile.dev]
+opt-level = 1
+
 [dependencies]
-eframe = "0.30"
+eframe = { version = "0.30", features = ["persistence"] }

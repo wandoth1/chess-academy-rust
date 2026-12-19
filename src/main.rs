@@ -3,6 +3,8 @@
 mod games;
 mod i18n;
 #[cfg(test)]
+mod lesson_tests;
+#[cfg(test)]
 mod tests;
 mod ui;
 mod util;
@@ -26,7 +28,7 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             install_cjk_fallback_fonts(&cc.egui_ctx);
-            Ok(Box::new(ui::ChessAcademyApp::new()))
+            Ok(Box::new(ui::ChessAcademyApp::restored(cc.storage)))
         }),
     )
 }

@@ -186,6 +186,15 @@ impl UiText {
         "兵升变为："
     );
 
+    pub const WHITE: LocalizedText = ltext!("White", "Blancas", "白", "白方");
+    pub const BLACK: LocalizedText = ltext!("Black", "Negras", "黒", "黑方");
+    pub const RED: LocalizedText = ltext!("Red", "Rojas", "赤", "红方");
+    pub const CREAM: LocalizedText = ltext!("Cream", "Crema", "クリーム", "米白方");
+    pub const SOUTH: LocalizedText = ltext!("South", "Sur", "南", "南方");
+    pub const NORTH: LocalizedText = ltext!("North", "Norte", "北", "北方");
+    pub const CAPTURES: LocalizedText = ltext!("captures", "capturas", "アゲハマ", "提子");
+    pub const LABEL_MATERIAL: LocalizedText = ltext!("Material", "Material", "駒得", "子力");
+
     pub const WHITE_TURN: LocalizedText = ltext!(
         "White to move",
         "Turno de Blancas",
@@ -281,13 +290,13 @@ impl UiText {
     );
     pub const TRACK_OPENINGS: LocalizedText = ltext!(
         "Openings",
-        "Entradas",
+        "Aperturas",
         "序盤定跡",
         "开局入门"
     );
     pub const TRACK_ENDGAMES: LocalizedText = ltext!(
         "Endgames",
-        "Salidas",
+        "Finales",
         "終盤技術",
         "残局技巧"
     );
@@ -348,10 +357,10 @@ impl UiText {
         "AI率先抵达南角！"
     );
     pub const CC_WELCOME: LocalizedText = ltext!(
-        "Step to an adjacent hole or chain-jump over ANY marbles (yours or enemy) to cross the star quickly!",
-        "Avanza un hueco o encadena saltos sobre CUALQUIER canica (tuya o rival) para cruzar la estrella.",
-        "隣のマスへ進むか、味方・相手の駒を連続で飛び越えて素早く星を渡りましょう！",
-        "可移动至相邻孔位，或连续跳过任意棋子（己方或敌方）快速穿越六角星！"
+        "Step to an adjacent hole or chain-jump over ANY marbles (yours or enemy) to cross the star quickly! One or two rival marbles still in your goal count as filled holes.",
+        "Avanza un hueco o encadena saltos sobre CUALQUIER canica (tuya o rival) para cruzar la estrella. Si quedan una o dos canicas rivales en tu meta, cuentan como huecos llenos.",
+        "隣のマスへ進むか、味方・相手の駒を連続で飛び越えて素早く星を渡りましょう！ゴールに残った相手の駒1〜2個は、埋まったマスとして数えます。",
+        "可移动至相邻孔位，或连续跳过任意棋子（己方或敌方）快速穿越六角星！若目标角内仍留有对方一两枚棋子，视为已填满。"
     );
 
     pub const GO_YOUR_TURN: LocalizedText = ltext!(
@@ -383,6 +392,25 @@ impl UiText {
         "Partida terminada (doble pase).",
         "終局（連続パス）。",
         "对局结束（双方停一手）。"
+    );
+
+    pub const GO_ERR_OCCUPIED: LocalizedText = ltext!(
+        "There is already a stone there.",
+        "Ya hay una piedra en esa intersección.",
+        "その交点にはすでに石があります。",
+        "该交叉点已有棋子。"
+    );
+    pub const GO_ERR_KO: LocalizedText = ltext!(
+        "Ko rule: you cannot recapture immediately. Play somewhere else first.",
+        "Regla del ko: no puedes recapturar de inmediato. Juega antes en otro sitio.",
+        "コウのルール：すぐには取り返せません。先に別の場所へ打ちましょう。",
+        "打劫规则：不能立即提回，请先在别处落子。"
+    );
+    pub const GO_ERR_SUICIDE: LocalizedText = ltext!(
+        "Illegal: your stone would have no liberties there.",
+        "Jugada ilegal: tu piedra se quedaría sin libertades.",
+        "反則です：そこに打つと自分の石の呼吸点がなくなります。",
+        "禁着点：在此落子后己方棋子将没有气。"
     );
 
     pub const GOMOKU_YOUR_TURN: LocalizedText = ltext!(
