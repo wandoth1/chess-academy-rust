@@ -43,7 +43,8 @@ An interactive native desktop **Chess & East Asian Board Games Academy** built i
 
 ```text
 src/
-├── main.rs                    # Window setup, CJK font loader, procedural icon
+├── main.rs                    # Window setup, CJK font loader
+├── icon.rs                    # App icon, drawn in code
 ├── i18n.rs                    # Multi-language localization (EN / ES / JA / ZH)
 ├── util.rs                    # Lightweight RNG utilities
 ├── tests.rs                   # Unit tests (perft, rules, AI, coach)
@@ -89,6 +90,14 @@ cargo run --release
 
 # Build standalone release binary
 cargo build --release
+```
+
+### Releases
+
+GitHub Actions tests every change and builds `ChessAcademy.exe`. Pushing a tag such as `v0.4.0` prepares a draft release with that file, its SHA-256 and a record of the code it was built from, which anyone can check with:
+
+```bash
+gh attestation verify ChessAcademy.exe --repo wandoth1/chess-academy-rust
 ```
 
 ## License

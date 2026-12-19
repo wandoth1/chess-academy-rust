@@ -16,3 +16,6 @@ opt-level = 1
 
 [dependencies]
 eframe = { version = "0.30", features = ["persistence"] }
+
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }
