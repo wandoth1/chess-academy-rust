@@ -359,15 +359,16 @@ fn coach_never_praises_an_error() {
         }
         history.push(error.to_string());
         let mv = pos.find_legal_move_uci(error).unwrap();
+        let fb = coach::evaluate_player_move(&pos, mv, &history);
+        assert!(
+            matches!(fb.quality, MoveQuality::Mistake | MoveQuality::Blunder),
+            "{error} graded {:?}",
+            fb.quality
+        );
         for lang in Lang::ALL {
-            let fb = coach::evaluate_player_move(&pos, mv, &history, lang);
-            assert!(
-                matches!(fb.quality, MoveQuality::Mistake | MoveQuality::Blunder),
-                "{error} graded {:?}",
-                fb.quality
-            );
+            let message = fb.message(lang);
             for praise in ["¡Buen", "¡Captura activa", "¡Jaque directo", "Solid", "Good ", "Active capture", "Strong forcing"] {
-                assert!(!fb.message.contains(praise), "{error}: {}", fb.message);
+                assert!(!message.contains(praise), "{error}: {message}");
             }
         }
     }

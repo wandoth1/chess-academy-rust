@@ -8,7 +8,6 @@ use crate::ui::theme::Palette;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArrowKind {
     CoachBest,
-    Threat,
     AcademyGuide,
 }
 
@@ -387,7 +386,6 @@ pub fn render_chess_board(ui: &mut egui::Ui, opts: &ChessRenderOptions) -> Chess
         let w = (proj.bot_width / 8.0) * 0.13;
         let color = match kind {
             ArrowKind::CoachBest => Color32::from_rgba_unmultiplied(46, 214, 120, 215),
-            ArrowKind::Threat => Color32::from_rgba_unmultiplied(238, 76, 72, 210),
             ArrowKind::AcademyGuide => Color32::from_rgba_unmultiplied(248, 200, 58, 235),
         };
         draw_arrow(&painter, p_from, p_to, w, color);

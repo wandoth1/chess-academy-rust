@@ -22,7 +22,8 @@ An interactive native desktop **Chess & East Asian Board Games Academy** built i
   - **Gomoku 15×15** (3 lessons): Open Three, Block Winning Four, Double-Three Fork
 - **Live AI Coach**
   - Move quality classification (*Book*, *Best*, *Good*, *Inaccuracy*, *Mistake*, *Blunder*)
-  - Plain-language explanations of opening principles, king safety, piece development, and tactical cues
+  - Names the concrete reason for each mistake: the piece you lose and who takes it, the mate you allow or miss, and forks, pins, skewers and discovered attacks on either side
+  - Only claims a tactic when no answer saves the material; otherwise it falls back to general principles
   - Opening book recognizer (12 classic openings with strategic ideas)
   - Hanging-piece warning rings, safe-vs-attacked legal move dots, vertical evaluation bar, and vector hint arrows
   - Non-blocking background chess AI (4 difficulty levels: *Novice*, *Club*, *Tactical*, *Master*)
@@ -43,12 +44,15 @@ src/
 ├── util.rs                    # Lightweight RNG utilities
 ├── tests.rs                   # Unit tests (perft, rules, AI, coach)
 ├── lesson_tests.rs            # Checks that every lesson teaches something true
+├── coach_tests.rs             # Checks that what the coach says is true
 ├── games/
 │   ├── mod.rs                 # Shared GameKind, AppMode, Difficulty enums
 │   ├── chess/
 │   │   ├── board.rs           # Full FIDE rules, FEN, SAN, perft
 │   │   ├── ai.rs              # Negamax alpha-beta + PST + quiescence search
 │   │   ├── coach.rs           # Opening recognizer, move grader, hanging pieces
+│   │   ├── tactics.rs         # Finds the fork, pin, skewer... behind a move
+│   │   ├── reasons.rs         # Puts the coach's reasons into words (EN / ES / JA / ZH)
 │   │   └── academy.rs         # 22 interactive Chess lessons (4 tracks)
 │   ├── checkers/mod.rs        # 8×8 Checkers engine, AI & 4 lessons
 │   ├── chinese_checkers/mod.rs# 121-hole star engine, BFS chain jumps & 3 lessons
