@@ -1,5 +1,7 @@
 use crate::games::chess::ai;
-use crate::games::chess::board::{sq_file, sq_rank, ChessMove, Color, PieceKind, Position};
+use crate::games::chess::board::{
+    localize_san, sq_file, sq_rank, ChessMove, Color, PieceKind, Position,
+};
 use crate::i18n::{Lang, LocalizedText, UiText};
 use crate::ltext;
 
@@ -289,29 +291,23 @@ pub fn evaluate_player_move(
         (None, None)
     };
 
-    let mut message = describe_move_principle(
-        pos_before,
-        played,
-        moved_piece.map(|p| p.kind),
-        is_capture,
-        gives_check,
-        lang,
-    );
+    // Praise only moves that deserve it: a move graded as an error gets a reason, never a compliment.
+    let mut message = match quality {
+        MoveQuality::Book | MoveQuality::Best | MoveQuality::Good => describe_move_principle(
+            pos_before,
+            played,
+            moved_piece.map(|p| p.kind),
+            is_capture,
+            gives_check,
+            lang,
+        ),
+        MoveQuality::Inaccuracy | MoveQuality::Mistake | MoveQuality::Blunder => {
+            let left_hanging = find_hanging_squares(&pos_after, mover).contains(&played.to);
+            describe_error(quality, left_hanging, lang).to_string()
+        }
+    };
 
-    // Check if the moved piece was left hanging.
-    let hanging = find_hanging_squares(&pos_after, mover);
-    if hanging.contains(&played.to) && moved_piece.map(|p| p.kind) != Some(PieceKind::Pawn) {
-        let warn = ltext!(
-            "Careful: that piece is now undefended and can be captured!",
-            "¡Cuidado! Esa pieza quedó indefensa y puede ser capturada.",
-            "注意！その駒は守りがないため取られる危険があります。",
-            "注意！该棋子处于无保护状态，可能被吃掉！"
-        )
-        .get(lang);
-        message = format!("{warn} {message}");
-    }
-
-    if let Some(ref san) = better_move_san {
+    if let Some(san) = better_move_san.as_deref().map(|s| localize_san(s, lang)) {
         let tip = match lang {
             Lang::En => format!(" Strongest idea was {san}."),
             Lang::Es => format!(" La mejor opción era {san}."),
@@ -328,6 +324,39 @@ pub fn evaluate_player_move(
         better_move_san,
         better_move_arrow,
     }
+}
+
+fn describe_error(quality: MoveQuality, left_hanging: bool, lang: Lang) -> &'static str {
+    if left_hanging {
+        return ltext!(
+            "Careful: that piece is now undefended and can be captured!",
+            "¡Cuidado! Esa pieza quedó indefensa y puede ser capturada.",
+            "注意！その駒は守りがないため取られる危険があります。",
+            "注意！该棋子处于无保护状态，可能被吃掉！"
+        )
+        .get(lang);
+    }
+    match quality {
+        MoveQuality::Inaccuracy => ltext!(
+            "Playable, but there was something more useful.",
+            "Se puede jugar, pero había algo más útil.",
+            "悪くはありませんが、もっと良い手がありました。",
+            "可以走，但有更有用的走法。"
+        ),
+        MoveQuality::Mistake => ltext!(
+            "This move makes your position clearly worse. Before moving, check what your opponent can reply.",
+            "Esta jugada empeora claramente tu posición. Antes de mover, mira qué puede responder tu rival.",
+            "この手で形勢がはっきり悪くなりました。指す前に相手の応手を確認しましょう。",
+            "这步棋明显使局面变差。走棋前先看看对手能如何应对。"
+        ),
+        _ => ltext!(
+            "This move loses a lot. Before moving, look at every capture and check your opponent has.",
+            "Esta jugada pierde mucho. Antes de mover, mira todas las capturas y jaques que tiene tu rival.",
+            "この手は大きな損失です。指す前に、相手の駒取りとチェックをすべて確認しましょう。",
+            "这步棋损失很大。走棋前请检查对手所有的吃子和将军。"
+        ),
+    }
+    .get(lang)
 }
 
 fn describe_move_principle(
@@ -392,7 +421,8 @@ fn describe_move_principle(
         )
         .get(lang)
         .to_string(),
-        Some(PieceKind::Knight | PieceKind::Bishop) if pos_before.fullmove_number <= 10 => ltext!(
+        Some(PieceKind::Knight | PieceKind::Bishop)
+            if pos_before.fullmove_number <= 10 && leaves_back_rank(pos_before, mv) => ltext!(
             "Solid piece development! Bring minor pieces into the game before launching attacks.",
             "¡Buen desarrollo! Activa las piezas menores antes de lanzar un ataque.",
             "堅実な駒組み！攻撃の前にまず軽い駒（ナイト・ビショップ）を展開しましょう。",
@@ -400,7 +430,7 @@ fn describe_move_principle(
         )
         .get(lang)
         .to_string(),
-        Some(PieceKind::Rook) => ltext!(
+        Some(PieceKind::Rook) if file_free_of_own_pawns(pos_before, mv) => ltext!(
             "Good rook activity! Rooks belong on open or half-open files.",
             "¡Buena actividad de torre! Las torres brillan en columnas abiertas o semiabiertas.",
             "ルークの活性化！ルークは開いた縦筋で最も働きます。",
@@ -419,8 +449,20 @@ fn describe_move_principle(
     }
 }
 
-/// Returns squares holding `color`'s pieces that are attacked by the opponent and undefended
-/// (or attacked by a strictly lower-value piece).
+fn leaves_back_rank(pos: &Position, mv: ChessMove) -> bool {
+    let back = if pos.side_to_move == Color::White { 0 } else { 7 };
+    sq_rank(mv.from) == back && sq_rank(mv.to) != back
+}
+
+/// True when a rook move lands on an open or half-open file.
+fn file_free_of_own_pawns(pos: &Position, mv: ChessMove) -> bool {
+    (0..64u8).filter(|&s| sq_file(s) == sq_file(mv.to)).all(|s| {
+        pos.piece_at(s)
+            .is_none_or(|p| p.kind != PieceKind::Pawn || p.color != pos.side_to_move)
+    })
+}
+
+/// Returns squares holding `color`'s pieces that are attacked by the opponent and undefended.
 pub fn find_hanging_squares(pos: &Position, color: Color) -> Vec<u8> {
     let enemy = color.opposite();
     let mut hanging = Vec::new();

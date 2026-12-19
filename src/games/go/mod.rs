@@ -1,8 +1,11 @@
+mod playout;
+
 use std::collections::{HashSet, VecDeque};
 
 use crate::games::Difficulty;
-use crate::i18n::LocalizedText;
+use crate::i18n::{LocalizedText, UiText};
 use crate::ltext;
+use crate::util::Rng;
 
 pub const GO_SIZE: usize = 9;
 pub const GO_KOMI: f32 = 5.5;
@@ -143,16 +146,16 @@ impl GoBoard {
         atari
     }
 
-    /// Attempts to play a stone at `(r, c)`. Returns `Err(&'static str)` if illegal (occupied, Ko, suicide).
-    pub fn play(&self, r: usize, c: usize) -> Result<GoBoard, &'static str> {
+    /// Attempts to play a stone at `(r, c)`. Returns a message for the player if illegal (occupied, Ko, suicide).
+    pub fn play(&self, r: usize, c: usize) -> Result<GoBoard, LocalizedText> {
         if r >= GO_SIZE || c >= GO_SIZE {
-            return Err("Out of bounds");
+            return Err(UiText::GO_ERR_OCCUPIED);
         }
         if self.cells[r][c].is_some() {
-            return Err("Intersection is occupied");
+            return Err(UiText::GO_ERR_OCCUPIED);
         }
         if self.ko_point == Some((r, c)) {
-            return Err("Ko rule: cannot immediately recapture");
+            return Err(UiText::GO_ERR_KO);
         }
 
         let mut next = self.clone();
@@ -177,7 +180,7 @@ impl GoBoard {
         // Reject suicide if our own group still has zero liberties after captures.
         let (my_group, my_libs) = next.group_and_liberties(r, c);
         if my_libs.is_empty() {
-            return Err("Suicide move is illegal");
+            return Err(UiText::GO_ERR_SUICIDE);
         }
 
         // Update capture counts.
@@ -255,11 +258,51 @@ impl GoBoard {
         }
     }
 
-    /// Heuristic tactical AI for 9x9 Go (captures, Atari escapes, Atari threats, hoshi, eyes).
-    pub fn choose_ai_move(&self, _difficulty: Difficulty) -> Option<(usize, usize)> {
+    /// Chooses the AI's move, or `None` to pass.
+    ///
+    /// Novice and Club use the one-move heuristic below (Novice often picks another move at random);
+    /// Tactical and Master also play each promising move out many times at random.
+    pub fn choose_ai_move(&self, difficulty: Difficulty) -> Option<(usize, usize)> {
+        let mut moves = self.ranked_moves();
+        moves.retain(|&(_, score)| score >= -100);
+        let best = moves.first()?.0;
+        let mut rng = Rng::from_entropy();
+        let playouts = match difficulty {
+            Difficulty::Novice => {
+                let pick = if rng.gen_range(100) < 50 { rng.gen_range(moves.len()) } else { 0 };
+                return Some(moves[pick].0);
+            }
+            Difficulty::Club => return Some(best),
+            Difficulty::Tactical => 15,
+            Difficulty::Master => 60,
+        };
+
+        // The opponent passed and we are ahead: passing too ends the game with a win.
+        let score = self.score();
+        let white_ahead = score.white_total() > score.black_total();
+        if self.consecutive_passes == 1 && white_ahead == (self.turn == Stone::White) {
+            return None;
+        }
+        // Moves are ranked by the heuristic, so on equal results the more sensible one stays first.
+        let mut chosen = (best, 0);
+        for &(point, _) in moves.iter().take(30) {
+            let Ok(after) = self.play(point.0, point.1) else {
+                continue;
+            };
+            let wins = playout::wins(&after, self.turn, playouts, &mut rng);
+            if wins > chosen.1 {
+                chosen = (point, wins);
+            }
+        }
+        Some(chosen.0)
+    }
+
+    /// All legal moves with a tactical score (captures, Atari escapes, Atari threats, hoshi, eyes),
+    /// best first.
+    fn ranked_moves(&self) -> Vec<((usize, usize), i32)> {
         let me = self.turn;
         let enemy = me.opposite();
-        let mut best: Option<((usize, usize), i32)> = None;
+        let mut moves = Vec::new();
 
         for r in 0..GO_SIZE {
             for c in 0..GO_SIZE {
@@ -323,13 +366,11 @@ impl GoBoard {
                 let center_dist = (r as i32 - 4).abs() + (c as i32 - 4).abs();
                 score += (8 - center_dist) * 4;
 
-                if best.is_none_or(|(_, bs)| score > bs) {
-                    best = Some(((r, c), score));
-                }
+                moves.push(((r, c), score));
             }
         }
-
-        best.and_then(|(pt, score)| if score < -100 { None } else { Some(pt) })
+        moves.sort_by_key(|&(_, score)| -score);
+        moves
     }
 }
 

@@ -112,10 +112,10 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "马走日字与双捉"
         ),
         summary: ltext!(
-            "Jump your knight in an L-shape to fork the Black king and rook at the same time!",
-            "Salta con tu caballo en forma de L para atacar al rey y la torre negros a la vez.",
-            "ナイトをL字に跳ばして、黒のキングとルークを同時に攻撃しましょう！",
-            "跳出马的“日”字步，同时将军并捉住黑车！"
+            "Jump your knight in an L-shape, right over the black pawns, to attack the king and the a8 rook at the same time!",
+            "Salta en forma de L por encima de los peones negros y ataca a la vez al rey y a la torre de a8.",
+            "黒ポーンを飛び越えてナイトをL字に跳ばし、キングとa8のルークを同時に攻撃しましょう！",
+            "让马走“日”字越过黑兵，同时攻击黑王和a8的车！"
         ),
         principle: ltext!(
             "Knights move 2 squares in one direction and 1 square perpendicular—and they are the only piece that can jump over others.",
@@ -123,39 +123,39 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "ナイトは2マス進んで横に1マス動く駒で、他の駒を飛び越えられる唯一の駒です。",
             "马先直走两格再横走一格，是唯一能越过其他棋子的棋子。"
         ),
-        fen: "r3k3/8/8/8/8/5N2/8/4K3 w - - 0 1",
+        fen: "r3k3/pp1p1ppp/3p4/3N4/4P3/8/PPP2PPP/4K3 w - - 0 1",
         player_color: Color::White,
         steps: &[
             LessonStep {
-                expected_uci: "f3e5",
+                expected_uci: "d5c7",
                 auto_reply_uci: Some("e8e7"),
                 explanation: ltext!(
-                    "Great central jump! From e5 the knight controls 8 squares across the board.",
-                    "¡Gran salto central! Desde e5 el caballo controla 8 casillas del tablero.",
-                    "中央e5への素晴らしいジャンプ！ここから8マスを同時に支配します。",
-                    "漂亮的中路跳马！e5格的马同时控制多达8个格子。"
+                    "Check—and a fork! From c7 the knight attacks the king on e8 and the rook on a8. The king had to move.",
+                    "¡Jaque y doble ataque! Desde c7 el caballo ataca al rey en e8 y a la torre en a8. El rey ha tenido que moverse.",
+                    "チェックと同時に両取り！c7のナイトはe8のキングとa8のルークを攻撃しています。キングは逃げるしかありませんでした。",
+                    "将军并双捉！c7的马同时攻击e8的王和a8的车，黑王只能走开。"
                 ),
                 hint: ltext!(
-                    "Jump the knight toward the center: f3 to e5.",
-                    "Salta con el caballo hacia el centro: de f3 a e5.",
-                    "ナイトを中央のe5へ動かしてください。",
-                    "将马跳向中心格e5。"
+                    "Look for the square that attacks both e8 and a8: from d5, jump to c7.",
+                    "Busca la casilla desde la que se atacan e8 y a8: salta de d5 a c7.",
+                    "e8とa8の両方を攻撃できるマスを探しましょう。d5からc7へ。",
+                    "寻找能同时攻击e8和a8的格子：从d5跳到c7。"
                 ),
             },
             LessonStep {
-                expected_uci: "e5c6",
+                expected_uci: "c7a8",
                 auto_reply_uci: None,
                 explanation: ltext!(
-                    "Check! The knight's L-jump lands on c6 and attacks the e7 king over open space.",
-                    "¡Jaque! El salto en L del caballo llega a c6 y ataca al rey en e7.",
-                    "チェック！c6へ跳び込んでe7のキングを攻撃しました。",
-                    "将军！马跳日字落于c6，直指e7黑王。"
+                    "Rook captured! The king escaped, but it could not save both pieces.",
+                    "¡Torre capturada! El rey se puso a salvo, pero no podía salvar también la torre.",
+                    "ルーク獲得！キングは逃げましたが、ルークまでは守れませんでした。",
+                    "吃掉黑车！黑王虽然脱险，却无法同时保住车。"
                 ),
                 hint: ltext!(
-                    "Jump from e5 to c6 to give check to the king on e7.",
-                    "Salta de e5 a c6 para dar jaque al rey en e7.",
-                    "e5からc6へ跳んでe7のキングにチェックをかけましょう。",
-                    "从e5跳到c6，将军e7黑王。"
+                    "Now capture the rook: c7 to a8.",
+                    "Ahora captura la torre: de c7 a a8.",
+                    "c7からa8へ跳んでルークを取りましょう。",
+                    "从c7跳到a8吃掉黑车。"
                 ),
             },
         ],
@@ -170,10 +170,10 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "象的斜线攻击"
         ),
         summary: ltext!(
-            "Slide your light-squared bishop across the open diagonal to capture the undefended rook on h8.",
-            "Desliza tu alfil de casillas claras por la diagonal abierta para capturar la torre en h8.",
-            "白マスビショップを開いた斜線で滑らせて、h8の無防備なルークを取りましょう。",
-            "沿开放斜线滑动白格象，吃掉h8格无保护的黑车。"
+            "Slide your dark-squared bishop across the open diagonal to capture the undefended rook on h8.",
+            "Desliza tu alfil de casillas oscuras por la diagonal abierta para capturar la torre indefensa de h8.",
+            "黒マスビショップを開いた斜線で滑らせて、h8の無防備なルークを取りましょう。",
+            "沿开放斜线滑动黑格象，吃掉h8格无保护的黑车。"
         ),
         principle: ltext!(
             "Each bishop stays on its starting color forever. Place them on long open diagonals where no pawns block their sight.",
@@ -181,7 +181,7 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "ビショップは常に同じ色のマスを動きます。ポーンに遮られない長い斜線が最強です。",
             "每个象终身只在同色格活动，将其放在无兵阻挡的长斜线上威力最大。"
         ),
-        fen: "4k2r/8/8/8/8/2B5/8/4K3 w - - 0 1",
+        fen: "4k2r/pp3p1p/8/8/8/2B5/PP3PPP/4K3 w - - 0 1",
         player_color: Color::White,
         steps: &[LessonStep {
             expected_uci: "c3h8",
@@ -261,22 +261,22 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "クイーンはルークとビショップを合わせた最強の駒。味方の支えがあると決定打になります。",
             "后兼备车与象的走法，是威力最大的棋子；配合保护者能织出将杀网。"
         ),
-        fen: "6k1/8/5P2/8/6Q1/8/8/6K1 w - - 0 1",
+        fen: "6k1/1Q6/5P2/8/8/8/8/6K1 w - - 0 1",
         player_color: Color::White,
         steps: &[LessonStep {
-            expected_uci: "g4g7",
+            expected_uci: "b7g7",
             auto_reply_uci: None,
             explanation: ltext!(
-                "Checkmate! The queen glides straight up to g7, safely protected by the f6 pawn.",
-                "¡Jaque mate! La dama sube recta hasta g7, protegida con seguridad por el peón de f6.",
+                "Checkmate! The queen glides along the seventh rank to g7, safely protected by the f6 pawn.",
+                "¡Jaque mate! La dama recorre la séptima fila hasta g7, protegida por el peón de f6.",
                 "チェックメイト！f6のポーンに守られたg7クイーンは取れません。",
-                "将死！后直上g7，受f6兵保护，黑王无处可逃。"
+                "将死！后沿第7横线直达g7，受f6兵保护，黑王无处可逃。"
             ),
             hint: ltext!(
-                "Slide the queen straight up the g-file from g4 to g7.",
-                "Desliza la dama recto por la columna g de g4 a g7.",
-                "g4のクイーンをまっすぐg7へ進めてください。",
-                "将后从g4沿g线直推至g7。"
+                "Slide the queen along the seventh rank from b7 to g7.",
+                "Desliza la dama por la séptima fila, de b7 a g7.",
+                "b7のクイーンを横にまっすぐg7へ進めてください。",
+                "将后沿第7横线从b7移到g7。"
             ),
         }],
     },
@@ -689,10 +689,10 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "王后联合将杀"
         ),
         summary: ltext!(
-            "With your king already defending g7, bring the queen in close to deliver a kiss-of-death checkmate.",
-            "Con tu rey apoyando g7, acerca la dama para dar el clásico mate del beso.",
-            "キングがg7を守っているので、クイーンを近づけて確実にメイトしましょう。",
-            "白王已控制g7，将后贴近黑王完成“贴身将杀”。"
+            "Your king already takes away f7, g7 and h7. Find the queen check on the back rank that ends the game.",
+            "Tu rey ya controla f7, g7 y h7. Encuentra el jaque de dama en la octava fila que termina la partida.",
+            "白キングがf7・g7・h7を押さえています。8段目のクイーンのチェックで決めましょう。",
+            "白王已控制f7、g7和h7，用后在底线将军完成将杀。"
         ),
         principle: ltext!(
             "A queen cannot checkmate alone—always bring your own king close to support the mating square and prevent stalemate.",
@@ -724,30 +724,53 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "王兵残局升变"
         ),
         summary: ltext!(
-            "Advance your protected passed pawn all the way to the 8th rank and promote to a Queen!",
-            "Avanza tu peón pasado y protegido hasta la octava fila para coronarlo en Dama.",
-            "守られた通過ポーンを8段目まで進めてクイーンに昇格させましょう！",
-            "推进受保护的通路兵直达底线，升变为后！"
+            "Your pawn is one step from becoming a queen, but Black's king is guarding d8. Make the promotion safe, then promote!",
+            "Tu peón está a un paso de coronar, pero el rey negro vigila d8. Asegura primero la coronación y después corona.",
+            "昇格まであと1歩ですが、黒のキングがd8を見張っています。まず安全を確保してから昇格しましょう！",
+            "你的兵只差一步升变，但黑王正看守d8。先确保升变安全，再升变！"
         ),
         principle: ltext!(
-            "In king-and-pawn endgames, king opposition in front of the pawn clears the path to promotion.",
-            "En finales de rey y peón, llevar el rey por delante del peón garantiza el camino hacia la coronación.",
-            "ポーン終盤では、自分のキングをポーンの前に立たせるのが勝利の鉄則です。",
-            "王兵残局中，让己方王走在兵的前方能确保顺利升变。"
+            "Before promoting, check who controls the promotion square. If only the enemy king does, your new queen is simply captured.",
+            "Antes de coronar, mira quién controla la casilla de coronación. Si solo la controla el rey rival, capturará tu nueva dama.",
+            "昇格する前に、昇格マスを誰が支配しているか確認しましょう。相手のキングだけなら、新しいクイーンは取られてしまいます。",
+            "升变之前先看谁控制升变格。若只有敌王控制，新后会被直接吃掉。"
         ),
-        fen: "4k3/3P4/3K4/8/8/8/8/8 w - - 0 1",
+        fen: "8/3Pk3/2K5/8/8/8/8/8 w - - 0 1",
         player_color: Color::White,
-        steps: &[LessonStep {
-            expected_uci: "d7d8q",
-            auto_reply_uci: None,
-            explanation: ltext!(
-                "Promotion to a Queen! Black's king cannot capture because your king defends d8.",
-                "¡Coronación en Dama! El rey negro no puede capturarla porque tu rey defiende d8.",
-                "クイーン昇格！d8は自分のキングが守っているので安全です。",
-                "成功升变为后！你的王守护d8，黑王不敢吃。"
-            ),
-            hint: ltext!("Push your d7 pawn to d8 and choose Queen.", "Avanza el peón de d7 a d8 y elige Dama.", "d7のポーンをd8へ進めてクイーンに昇格。", "推进d7兵至d8并选择升变为后。"),
-        }],
+        steps: &[
+            LessonStep {
+                expected_uci: "c6c7",
+                auto_reply_uci: Some("e7e6"),
+                explanation: ltext!(
+                    "Well done! Your king now defends d8. Promoting at once would have been a draw: 1. d8=Q+ Kxd8.",
+                    "¡Muy bien! Ahora tu rey defiende d8. Coronar enseguida habría sido tablas: 1. d8=D+ Rxd8.",
+                    "お見事！これで自分のキングがd8を守っています。すぐに昇格すると 1. d8=Q+ Kxd8 で引き分けでした。",
+                    "很好！你的王现在保护d8。若立即升变，1. d8=Q+ Kxd8 就是和棋。"
+                ),
+                hint: ltext!(
+                    "Don't promote yet: bring your king next to d8, from c6 to c7.",
+                    "No corones todavía: acerca tu rey a d8, de c6 a c7.",
+                    "まだ昇格せず、キングをc6からc7へ動かしてd8を守りましょう。",
+                    "先别升变：把王从c6走到c7，保护d8。"
+                ),
+            },
+            LessonStep {
+                expected_uci: "d7d8q",
+                auto_reply_uci: None,
+                explanation: ltext!(
+                    "You have a new queen! Your king on c7 defends d8, so nobody can capture it.",
+                    "¡Ya tienes una dama nueva! Tu rey en c7 defiende d8, así que nadie puede capturarla.",
+                    "クイーン誕生！c7のキングがd8を守っているので取られません。",
+                    "新后诞生！c7的王保护着d8，谁也吃不掉它。"
+                ),
+                hint: ltext!(
+                    "Push your d7 pawn to d8 and choose Queen.",
+                    "Avanza el peón de d7 a d8 y elige Dama.",
+                    "d7のポーンをd8へ進めてクイーンに昇格。",
+                    "推进d7兵至d8并选择升变为后。"
+                ),
+            },
+        ],
     },
     ChessLesson {
         id: "end_opposition",
@@ -759,30 +782,53 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "王的对峙（关键格）"
         ),
         summary: ltext!(
-            "Step directly in front of the Black king with one square between you to seize the opposition and force him back.",
-            "Coloca tu rey frente al rey negro con una casilla entre ambos para tomar la oposición y hacerlo retroceder.",
-            "1マス空けて相手のキングと向かい合い、オポジションを取って退かせましょう！",
-            "与黑王隔一格正面相对，抢占“对峙”迫使黑王退让。"
+            "Place your king directly in front of the Black king, with one square between them, and force him to give way.",
+            "Coloca tu rey justo enfrente del rey negro, con una casilla entre ambos, y oblígalo a ceder el paso.",
+            "1マス空けて相手のキングと正面から向かい合い、道を譲らせましょう！",
+            "让你的王与黑王隔一格正面相对，迫使黑王让路。"
         ),
         principle: ltext!(
-            "Two kings facing each other with one square between them: the player NOT to move has the opposition and wins the endgame.",
-            "Dos reyes frente a frente con una casilla entre ellos: quien NO tiene el turno posee la oposición.",
-            "1マス空けて向かい合った時、手番でない側が主導権（オポジション）を握ります。",
-            "双王隔一格相对时，不走棋的一方掌握主动权（对峙优势）。"
+            "When the kings face each other with one square between them, the player who does NOT have to move has the opposition: the other king must step aside.",
+            "Cuando los reyes están frente a frente con una casilla entre ambos, tiene la oposición quien NO debe mover: el otro rey tiene que apartarse.",
+            "1マス空けて向かい合った時、手番でない側がオポジションを握り、相手のキングは道を譲らなければなりません。",
+            "双王隔一格相对时，不需要走棋的一方握有对峙，另一方的王必须让开。"
         ),
-        fen: "4k3/8/4P3/8/4K3/8/8/8 w - - 0 1",
+        fen: "8/4k3/8/8/3KP3/8/8/8 w - - 0 1",
         player_color: Color::White,
-        steps: &[LessonStep {
-            expected_uci: "e4d5",
-            auto_reply_uci: None,
-            explanation: ltext!(
-                "Active king! Moving diagonally forward secures the pawn and prepares to invade c6 or e6.",
-                "¡Rey activo! Avanzar en diagonal asegura el peón y prepara invadir la sexta fila.",
-                "積極的なキング！斜めに前進してポーンを守りながら6段目への侵入を狙います。",
-                "积极进王！斜向前进巩固兵势并准备攻入6线。"
-            ),
-            hint: ltext!("March your king forward beside the pawn: e4 to d5.", "Avanza tu rey al lado del peón: e4 a d5.", "e4のキングをd5へ進めてください。", "将王从e4推进至d5。"),
-        }],
+        steps: &[
+            LessonStep {
+                expected_uci: "d4e5",
+                auto_reply_uci: Some("e7d7"),
+                explanation: ltext!(
+                    "You have the opposition! Black had to move, and his king had to leave your path.",
+                    "¡Tienes la oposición! Le tocaba mover a las Negras y su rey ha tenido que dejarte paso.",
+                    "オポジション獲得！手番の黒は、キングの道を空けるしかありませんでした。",
+                    "你取得了对峙！轮到黑方走棋，黑王只能让路。"
+                ),
+                hint: ltext!(
+                    "Face the king on e7 with one square between you: d4 to e5.",
+                    "Ponte frente al rey de e7 dejando una casilla en medio: de d4 a e5.",
+                    "e7のキングと1マス空けて向かい合いましょう。d4からe5へ。",
+                    "与e7的黑王隔一格相对：从d4走到e5。"
+                ),
+            },
+            LessonStep {
+                expected_uci: "e5f6",
+                auto_reply_uci: None,
+                explanation: ltext!(
+                    "Your king reaches f6, a key square. From here the e-pawn promotes whatever Black does.",
+                    "Tu rey llega a f6, una casilla clave. Desde aquí el peón e corona, haga lo que haga el rival.",
+                    "キングがキースクエアのf6に到達！ここからは黒がどう指してもeポーンが昇格できます。",
+                    "你的王到达关键格f6。从这里起，无论黑方怎么走，e兵都能升变。"
+                ),
+                hint: ltext!(
+                    "The Black king stepped to d7, so go around the other side: e5 to f6.",
+                    "El rey negro se ha ido a d7: entra por el otro lado, de e5 a f6.",
+                    "黒のキングがd7へ動いたので、反対側から回り込みましょう。e5からf6へ。",
+                    "黑王走到了d7，从另一侧绕过去：e5到f6。"
+                ),
+            },
+        ],
     },
 
     // =========================================================================
@@ -809,19 +855,32 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "まずはチェックを探す癖をつけましょう。ナイトの両取りは防御不能です。",
             "优先计算将军！马的双捉极难防御，是战术利器。"
         ),
-        fen: "2q1k3/8/8/8/2N5/8/8/4K3 w - - 0 1",
+        fen: "2q1k3/pp3ppp/8/8/2N5/8/PP3PPP/6K1 w - - 0 1",
         player_color: Color::White,
-        steps: &[LessonStep {
-            expected_uci: "c4d6",
-            auto_reply_uci: None,
-            explanation: ltext!(
-                "Royal fork! Nd6+ checks the king on e8 and attacks the queen on c8 at the exact same time!",
-                "¡Doble ataque real! Cd6+ da jaque al rey en e8 y ataca la dama en c8 al mismo tiempo.",
-                "王・クイーン両取り！Nd6+ でe8のキングにチェックをかけつつc8のクイーンを狙います。",
-                "王后双捉！Nd6+ 同时将军e8黑王并捉住c8黑后！"
-            ),
-            hint: ltext!("Jump your c4 knight to d6 to fork the king and queen.", "Salta con el caballo de c4 a d6 para atacar rey y dama.", "c4のナイトをd6へ跳んで両取りを決めましょう。", "将c4马跳至d6，双捉黑王与黑后。"),
-        }],
+        steps: &[
+            LessonStep {
+                expected_uci: "c4d6",
+                auto_reply_uci: Some("e8e7"),
+                explanation: ltext!(
+                    "Royal fork! Nd6+ checks the king on e8 and attacks the queen on c8 at the exact same time!",
+                    "¡Doble ataque real! Cd6+ da jaque al rey en e8 y ataca la dama en c8 al mismo tiempo.",
+                    "王・クイーン両取り！Nd6+ でe8のキングにチェックをかけつつc8のクイーンを狙います。",
+                    "王后双捉！Nd6+ 同时将军e8黑王并捉住c8黑后！"
+                ),
+                hint: ltext!("Jump your c4 knight to d6 to fork the king and queen.", "Salta con el caballo de c4 a d6 para atacar rey y dama.", "c4のナイトをd6へ跳んで両取りを決めましょう。", "将c4马跳至d6，双捉黑王与黑后。"),
+            },
+            LessonStep {
+                expected_uci: "d6c8",
+                auto_reply_uci: None,
+                explanation: ltext!(
+                    "Queen captured! The king had to answer the check, so the queen was lost.",
+                    "¡Dama capturada! El rey tenía que responder al jaque y la dama se ha perdido.",
+                    "クイーン獲得！キングはチェックに対応するしかなく、クイーンは助かりませんでした。",
+                    "吃掉黑后！黑王必须应将，黑后因此丢失。"
+                ),
+                hint: ltext!("Now capture the queen: d6 to c8.", "Ahora captura la dama: de d6 a c8.", "d6からc8へ跳んでクイーンを取りましょう。", "从d6跳到c8吃掉黑后。"),
+            },
+        ],
     },
     ChessLesson {
         id: "tac_pin",
@@ -833,10 +892,10 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "绝对牵制"
         ),
         summary: ltext!(
-            "Pin Black's queen or knight directly against the king along the open diagonal!",
-            "Clava la pieza negra directamente contra su rey a lo largo de la diagonal.",
-            "斜線を使って黒の駒をキングにピン（釘付け）しましょう！",
-            "沿开放斜线将黑子绝对牵制在黑王身前！"
+            "Pin Black's knight against its king with your bishop, then attack it while it cannot move!",
+            "Clava el caballo negro contra su rey con tu alfil y atácalo después, cuando ya no puede moverse.",
+            "ビショップで黒のナイトをキングにピン（釘付け）し、動けなくなったところを攻めましょう！",
+            "用象把黑马牵制在黑王身前，再趁它无法移动时进攻！"
         ),
         principle: ltext!(
             "An absolute pin freezes an enemy piece in place because moving it would expose their king to check (which is illegal).",
@@ -844,19 +903,42 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "動くとキングが取られる（反則）状態を作るのが絶対ピンです。",
             "绝对牵制让敌子无法移动，否则会让王陷入将军（违例）。"
         ),
-        fen: "4k3/8/4n3/8/8/8/8/4R1K1 w - - 0 1",
+        fen: "4k3/pp3ppp/2n5/8/3P4/8/PP3PPP/4KB2 w - - 0 1",
         player_color: Color::White,
-        steps: &[LessonStep {
-            expected_uci: "e1e6",
-            auto_reply_uci: None,
-            explanation: ltext!(
-                "Wait—the knight on e6 is already pinned to the king and undefended! Capture it with check!",
-                "¡El caballo en e6 está clavado al rey e indefenso! Captúralo con jaque.",
-                "e6のナイトはピンされて動けません。チェック付きで取りましょう！",
-                "e6黑马被牢牢牵制且无保护，直接带将吃掉！"
-            ),
-            hint: ltext!("Capture the pinned knight on e6 with your rook.", "Captura el caballo clavado en e6 con tu torre.", "ルークでe6のナイトを取りましょう。", "用车吃掉e6被牵制的马。"),
-        }],
+        steps: &[
+            LessonStep {
+                expected_uci: "f1b5",
+                auto_reply_uci: Some("g7g6"),
+                explanation: ltext!(
+                    "Pinned! The knight on c6 cannot move: if it did, your bishop would be attacking the king on e8.",
+                    "¡Clavado! El caballo de c6 no puede moverse: si lo hiciera, tu alfil atacaría al rey de e8.",
+                    "ピン成功！c6のナイトが動くとe8のキングがビショップに攻撃されるため、動けません。",
+                    "牵制成功！c6的马不能动，否则你的象就会攻击e8的王。"
+                ),
+                hint: ltext!(
+                    "Put your bishop on the diagonal of the knight and the king: f1 to b5.",
+                    "Pon tu alfil en la diagonal del caballo y el rey: de f1 a b5.",
+                    "ナイトとキングが並ぶ斜線へ。f1からb5へ動かしましょう。",
+                    "把象放到马和王所在的斜线上：f1到b5。"
+                ),
+            },
+            LessonStep {
+                expected_uci: "d4d5",
+                auto_reply_uci: None,
+                explanation: ltext!(
+                    "The pinned knight is attacked by a pawn and cannot run away. You will win it next move!",
+                    "Un peón ataca al caballo clavado, que no puede escapar. ¡Lo ganarás en la próxima jugada!",
+                    "ピンされたナイトをポーンで攻撃！逃げられないので、次の手で取れます。",
+                    "兵攻击被牵制的马，它无法逃走，下一步就能吃掉！"
+                ),
+                hint: ltext!(
+                    "Attack the frozen knight with your least valuable piece: pawn d4 to d5.",
+                    "Ataca al caballo inmóvil con tu pieza de menos valor: el peón, de d4 a d5.",
+                    "動けないナイトを一番価値の低い駒で攻撃しましょう。ポーンをd4からd5へ。",
+                    "用价值最低的棋子攻击动弹不得的马：兵从d4到d5。"
+                ),
+            },
+        ],
     },
     ChessLesson {
         id: "tac_skewer",
@@ -911,12 +993,12 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
         track: ChessTrack::Tactics,
         title: ltext!(
             "Scholar's Mate Finish (Mate in 1)",
-            "Mate Pastor (Mate en 1)",
+            "Mate del Pastor (Mate en 1)",
             "スカラーズ・メイト（1手詰み）",
             "四步杀（一步将杀）"
         ),
         summary: ltext!(
-            "With your bishop eyeing f7, bring the queen straight down to capture f7 for instant checkmate!",
+            "With your bishop eyeing f7, capture on f7 with your queen for instant checkmate!",
             "Con tu alfil mirando a f7, captura con la dama en f7 para un jaque mate inmediato.",
             "ビショップに守られたクイーンでf7を取り、1手詰みを決めましょう！",
             "象已瞄准f7，用后直取f7完成经典一步将杀！"
@@ -951,29 +1033,52 @@ pub const CHESS_LESSONS: &[ChessLesson] = &[
             "闪击战术"
         ),
         summary: ltext!(
-            "Move your blocking knight out of the way with check—unleashing the rook behind it!",
-            "Mueve tu caballo dando jaque para liberar a la torre que espera detrás.",
-            "前にいるナイトを動かして、後ろのルークの攻撃を一気に解き放ちましょう！",
-            "移开挡路之马同时将军，释放身后车的威力！"
+            "Move your knight so it attacks the queen while uncovering the check from the rook behind it!",
+            "Mueve tu caballo para atacar la dama y, a la vez, destapar el jaque de la torre que tiene detrás.",
+            "ナイトを動かしてクイーンを狙いながら、後ろのルークのチェックを開きましょう！",
+            "移动马攻击黑后，同时闪出身后车的将军！"
         ),
         principle: ltext!(
             "A discovered attack creates two threats in a single move: the piece that moves AND the hidden slider behind it.",
             "Un ataque a la descubierta crea dos amenazas en una sola jugada: la pieza que se mueve y la que se libera.",
-            "駒を動かすことで後ろの飛車・角・女王の筋を開き、同時に2つの脅威を作ります。",
+            "駒を動かすことで後ろのルーク・ビショップ・クイーンの筋を開き、同時に2つの脅威を作ります。",
             "闪击一步制造双重威胁：移开之子与后方显露的远程子力。"
         ),
-        fen: "4k3/8/8/4N3/8/8/8/4R1K1 w - - 0 1",
+        fen: "1q2k3/pp3ppp/8/4N3/8/8/PP3PPP/4R1K1 w - - 0 1",
         player_color: Color::White,
-        steps: &[LessonStep {
-            expected_uci: "e5c6",
-            auto_reply_uci: None,
-            explanation: ltext!(
-                "Discovered check! Moving the knight to c6 reveals the rook's check from e1 to e8.",
-                "¡Jaque a la descubierta! Mover el caballo a c6 libera el jaque de la torre de e1.",
-                "開き王手成功！ナイトを退かすことでe1のルークが一気にチェックをかけました。",
-                "闪将成功！马跳向c6，后方e1车立刻将军黑王！"
-            ),
-            hint: ltext!("Move the e5 knight away (to c6) to unleash the e1 rook!", "Apártate con el caballo de e5 (a c6) para liberar la torre de e1.", "e5のナイトをc6へ動かしてルークの筋を開きましょう。", "将e5马跳至c6，释放e1车的将军线。"),
-        }],
+        steps: &[
+            LessonStep {
+                expected_uci: "e5c6",
+                auto_reply_uci: Some("e8f8"),
+                explanation: ltext!(
+                    "Discovered check! The rook on e1 checks the king, and the knight on c6 attacks the queen on b8.",
+                    "¡Jaque a la descubierta! La torre de e1 da jaque al rey y el caballo de c6 ataca la dama de b8.",
+                    "ディスカバードチェック！e1のルークがチェックし、c6のナイトがb8のクイーンを狙っています。",
+                    "闪将成功！e1的车将军，c6的马同时攻击b8的黑后。"
+                ),
+                hint: ltext!(
+                    "Move the e5 knight to the square that attacks b8 and where the king can't take it: c6.",
+                    "Lleva el caballo de e5 a una casilla que ataque b8 y donde el rey no pueda capturarlo: c6.",
+                    "b8を攻撃できて、キングに取られないマスへ。e5からc6へ動かしましょう。",
+                    "把e5的马走到能攻击b8且黑王吃不到的格子：c6。"
+                ),
+            },
+            LessonStep {
+                expected_uci: "c6b8",
+                auto_reply_uci: None,
+                explanation: ltext!(
+                    "Queen captured! Black could only answer one of the two threats.",
+                    "¡Dama capturada! Las Negras solo podían responder a una de las dos amenazas.",
+                    "クイーン獲得！黒は2つの脅威のうち1つにしか対応できませんでした。",
+                    "吃掉黑后！黑方只能应对两个威胁中的一个。"
+                ),
+                hint: ltext!(
+                    "Now capture the queen: c6 to b8.",
+                    "Ahora captura la dama: de c6 a b8.",
+                    "c6からb8へ跳んでクイーンを取りましょう。",
+                    "从c6跳到b8吃掉黑后。"
+                ),
+            },
+        ],
     },
 ];

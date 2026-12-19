@@ -1,5 +1,6 @@
 pub mod board_renderers;
 pub mod chess_renderer;
+mod persistence;
 pub mod sprites_3d;
 pub mod theme;
 
@@ -12,7 +13,7 @@ use eframe::egui::{self, Color32, RichText, Rounding, Stroke, Vec2};
 use crate::games::checkers::{checkers_lessons, CheckersBoard, CheckersColor, CheckersMove, CheckersStatus};
 use crate::games::chess::academy::{all_lessons, lessons_in_track, ChessTrack};
 use crate::games::chess::ai;
-use crate::games::chess::board::{ChessMove, Color, GameStatus, Piece, PieceKind, Position};
+use crate::games::chess::board::{localize_san, ChessMove, Color, GameStatus, PieceKind, Position};
 use crate::games::chess::coach::{self, CoachFeedback};
 use crate::games::chinese_checkers::{cc_lessons, CcBoard, CcMove, CcPlayer, CcStatus, Hex};
 use crate::games::go::{go_lessons, GoBoard, Stone};
@@ -215,6 +216,8 @@ impl ChessAcademyApp {
         self.saved_go_play = Some(self.go_board.clone());
         self.saved_gm_play = Some(self.gm_board.clone());
         self.clear_active_pointers();
+        // The saved game may be waiting for the AI; its reply is requested again on return.
+        self.chess_ai_rx = None;
         self.mode = AppMode::Academy;
         match self.game {
             GameKind::Chess => self.load_chess_lesson(self.chess_lesson_idx),
@@ -333,17 +336,27 @@ impl ChessAcademyApp {
         ));
         self.chess_eval_white_cp = ai::evaluate_white_pov(&self.chess_pos);
 
-        // Spawn AI move on background thread if game continues.
-        if self.chess_pos.game_status() == GameStatus::Ongoing {
-            let ai_pos = self.chess_pos.clone();
-            let diff = self.difficulty;
-            let (tx, rx) = channel();
-            self.chess_ai_rx = Some(rx);
-            thread::spawn(move || {
-                let best = ai::choose_move(&ai_pos, diff);
-                let _ = tx.send(best);
-            });
+        self.request_chess_ai_reply();
+    }
+
+    /// Starts the AI's search on a background thread whenever a game is waiting for Black's move
+    /// and nobody is thinking about it yet.
+    fn request_chess_ai_reply(&mut self) {
+        if self.mode != AppMode::PlayVsAi
+            || self.chess_ai_rx.is_some()
+            || self.chess_pos.side_to_move != Color::Black
+            || self.chess_pos.game_status() != GameStatus::Ongoing
+        {
+            return;
         }
+        let ai_pos = self.chess_pos.clone();
+        let diff = self.difficulty;
+        let (tx, rx) = channel();
+        self.chess_ai_rx = Some(rx);
+        thread::spawn(move || {
+            let best = ai::choose_move(&ai_pos, diff);
+            let _ = tx.send(best);
+        });
     }
 
     fn handle_chess_academy_move(&mut self, mv: ChessMove) {
@@ -383,6 +396,7 @@ impl ChessAcademyApp {
     }
 
     fn poll_chess_ai(&mut self, ctx: &egui::Context) {
+        self.request_chess_ai_reply();
         if let Some(ref rx) = self.chess_ai_rx {
             ctx.request_repaint();
             if let Ok(maybe_mv) = rx.try_recv() {
@@ -696,7 +710,7 @@ impl ChessAcademyApp {
                 }
             }
             Err(err) => {
-                self.go_msg = Some((false, err.to_string()));
+                self.go_msg = Some((false, err.get(self.lang).to_string()));
             }
         }
     }
@@ -752,6 +766,14 @@ impl ChessAcademyApp {
 }
 
 impl eframe::App for ChessAcademyApp {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.store(storage);
+    }
+
+    fn auto_save_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(5)
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_chess_ai(ctx);
         if self.sprites.is_none() {
@@ -1118,13 +1140,13 @@ impl ChessAcademyApp {
             });
             let mat = self.chess_pos.material_diff_white();
             let mat_label = if mat > 0 {
-                format!("White +{mat}")
+                format!("{} +{mat}", UiText::WHITE.get(self.lang))
             } else if mat < 0 {
-                format!("Black +{}", -mat)
+                format!("{} +{}", UiText::BLACK.get(self.lang), -mat)
             } else {
                 "=".to_string()
             };
-            ui.label(RichText::new(format!("Material: {mat_label}")).small().color(palette.muted));
+            ui.label(RichText::new(format!("{}: {mat_label}", UiText::LABEL_MATERIAL.get(self.lang))).small().color(palette.muted));
         });
         ui.add_space(8.0);
 
@@ -1208,10 +1230,12 @@ impl ChessAcademyApp {
         card_frame(palette).show(ui, |ui| {
             let mut text = String::new();
             for (i, pair) in self.chess_san_history.chunks(2).enumerate() {
-                if pair.len() == 2 {
-                    text.push_str(&format!("{}. {}  {}   ", i + 1, pair[0], pair[1]));
+                let white = localize_san(&pair[0], self.lang);
+                if let Some(black) = pair.get(1) {
+                    let black = localize_san(black, self.lang);
+                    text.push_str(&format!("{}. {white}  {black}   ", i + 1));
                 } else {
-                    text.push_str(&format!("{}. {}", i + 1, pair[0]));
+                    text.push_str(&format!("{}. {white}", i + 1));
                 }
                 if (i + 1) % 3 == 0 {
                     text.push('\n');
@@ -1223,9 +1247,6 @@ impl ChessAcademyApp {
                 ui.label(RichText::new(text).monospace().size(12.5));
             }
         });
-
-        // Subtle legend reminding users what piece icons look like? Vector pieces are self-explanatory!
-        let _ = Piece::new(Color::White, PieceKind::Pawn);
     }
 
     fn render_chess_academy_panel(&mut self, ui: &mut egui::Ui, palette: theme::Palette) {
@@ -1386,8 +1407,10 @@ impl ChessAcademyApp {
             ui.label(RichText::new(status).strong().size(15.0));
             ui.label(
                 RichText::new(format!(
-                    "Red: {}  |  Cream: {}",
+                    "{}: {}  |  {}: {}",
+                    UiText::RED.get(self.lang),
                     self.chk_board.piece_count(CheckersColor::Red),
+                    UiText::CREAM.get(self.lang),
                     self.chk_board.piece_count(CheckersColor::Cream)
                 ))
                 .small()
@@ -1468,8 +1491,10 @@ impl ChessAcademyApp {
             ui.label(RichText::new(status).strong().size(15.0));
             ui.label(
                 RichText::new(format!(
-                    "South: {}/10  |  North: {}/10",
+                    "{}: {}/10  |  {}: {}/10",
+                    UiText::SOUTH.get(self.lang),
                     self.cc_board.progress_count(CcPlayer::South),
+                    UiText::NORTH.get(self.lang),
                     self.cc_board.progress_count(CcPlayer::North)
                 ))
                 .small()
@@ -1548,10 +1573,14 @@ impl ChessAcademyApp {
             ui.label(RichText::new(status).strong().size(15.0));
             ui.label(
                 RichText::new(format!(
-                    "Black: {:.1} (cap {})  |  White: {:.1} (cap {})",
+                    "{}: {:.1} ({} {})  |  {}: {:.1} ({} {})",
+                    UiText::BLACK.get(self.lang),
                     sc.black_total(),
+                    UiText::CAPTURES.get(self.lang),
                     sc.black_captures,
+                    UiText::WHITE.get(self.lang),
                     sc.white_total(),
+                    UiText::CAPTURES.get(self.lang),
                     sc.white_captures
                 ))
                 .small()
@@ -1677,4 +1706,49 @@ fn card_frame(palette: theme::Palette) -> egui::Frame {
         .rounding(Rounding::same(10.0))
         .inner_margin(egui::Margin::same(13.0))
         .stroke(Stroke::new(1.0_f32, palette.border))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn play(app: &mut ChessAcademyApp, uci: &str) {
+        let mv = app.chess_pos.find_legal_move_uci(uci).expect("legal move");
+        app.apply_chess_player_move(mv);
+    }
+
+    fn wait_for_ai(app: &mut ChessAcademyApp) {
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.chess_pos.side_to_move == Color::Black {
+            assert!(std::time::Instant::now() < deadline, "the AI never moved");
+            app.poll_chess_ai(&ctx);
+            thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn visiting_the_academy_while_the_ai_thinks_does_not_freeze_the_game() {
+        for other_game in [GameKind::Chess, GameKind::Go] {
+            let mut app = ChessAcademyApp::new();
+            play(&mut app, "e2e4");
+            app.game = other_game;
+            app.enter_academy_mode();
+            assert!(app.chess_ai_rx.is_none());
+            app.enter_play_mode();
+            wait_for_ai(&mut app);
+            assert_eq!(app.chess_uci_history.len(), 2);
+            assert_eq!(app.chess_uci_history[0], "e2e4");
+        }
+    }
+
+    #[test]
+    fn the_ai_never_moves_during_a_lesson() {
+        let mut app = ChessAcademyApp::new();
+        app.enter_academy_mode();
+        let black_lesson = all_lessons().iter().position(|l| l.player_color == Color::Black).unwrap();
+        app.load_chess_lesson(black_lesson);
+        app.poll_chess_ai(&egui::Context::default());
+        assert!(app.chess_ai_rx.is_none());
+    }
 }

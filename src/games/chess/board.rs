@@ -1,6 +1,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
+use crate::i18n::Lang;
+
 pub const STARTING_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 // Castling rights bitmask.
@@ -1023,4 +1025,22 @@ impl Position {
         }
         score
     }
+}
+
+/// Rewrites the piece letters of a SAN move for the UI language. Moves are stored in English SAN;
+/// Spanish uses R, D, T, A, C. Japanese and Chinese keep the international letters.
+pub fn localize_san(san: &str, lang: Lang) -> String {
+    if lang != Lang::Es {
+        return san.to_string();
+    }
+    san.chars()
+        .map(|c| match c {
+            'K' => 'R',
+            'Q' => 'D',
+            'R' => 'T',
+            'B' => 'A',
+            'N' => 'C',
+            other => other,
+        })
+        .collect()
 }

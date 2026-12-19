@@ -10,7 +10,7 @@ An interactive native desktop **Chess & East Asian Board Games Academy** built i
   - **Chinese Checkers** (authentic 121-hole 6-pointed star, BFS multi-hop chain jumps)
   - **Go 9×9 (Igo / Weiqi)** (liberties, group captures, suicide prevention, Ko rule, Chinese area scoring with 5.5 komi, Atari alerts)
   - **Gomoku 15×15** (5-in-a-row detection, threat scanner for Open-3 / Open-4 / Double-3 forks)
-- **Interactive Academy Mode (36 Guided Lessons)**
+- **Interactive Academy Mode (36 Guided Lessons)** — progress is saved between sessions, and the test suite checks that what each lesson *says* is true, not just that its moves are legal
   - **Chess — 22 lessons across 4 tracks:**
     - *Movements* (6): Pawn & En Passant, Knight L-Jump, Bishop Diagonals, Rook Open File, Queen Coordination, Castling
     - *Openings* (6): Italian Game, Ruy Lopez, Sicilian Defense, Queen's Gambit, London System, French Defense
@@ -25,7 +25,8 @@ An interactive native desktop **Chess & East Asian Board Games Academy** built i
   - Plain-language explanations of opening principles, king safety, piece development, and tactical cues
   - Opening book recognizer (12 classic openings with strategic ideas)
   - Hanging-piece warning rings, safe-vs-attacked legal move dots, vertical evaluation bar, and vector hint arrows
-  - Non-blocking background AI search (4 difficulty levels: *Novice*, *Club*, *Tactical*, *Master*)
+  - Non-blocking background chess AI (4 difficulty levels: *Novice*, *Club*, *Tactical*, *Master*)
+  - Move notation in the UI language (*Nf3* / *Cf3*)
 - **Multi-Language UI (4 Languages, Live Switching)**
   - English (`EN`), Spanish (`ES`), Japanese (`JA`), and Chinese (`ZH`)
   - Automatic system CJK fallback font loading for crisp Japanese and Chinese rendering
@@ -40,7 +41,8 @@ src/
 ├── main.rs                    # Window setup, CJK font loader, procedural icon
 ├── i18n.rs                    # Multi-language localization (EN / ES / JA / ZH)
 ├── util.rs                    # Lightweight RNG utilities
-├── tests.rs                   # Unit tests (perft, rules, AI, all Academy lessons)
+├── tests.rs                   # Unit tests (perft, rules, AI, coach)
+├── lesson_tests.rs            # Checks that every lesson teaches something true
 ├── games/
 │   ├── mod.rs                 # Shared GameKind, AppMode, Difficulty enums
 │   ├── chess/
@@ -51,9 +53,11 @@ src/
 │   ├── checkers/mod.rs        # 8×8 Checkers engine, AI & 4 lessons
 │   ├── chinese_checkers/mod.rs# 121-hole star engine, BFS chain jumps & 3 lessons
 │   ├── go/mod.rs              # 9×9 Go engine, Atari/Ko/scoring & 4 lessons
+│   ├── go/playout.rs          # Monte Carlo playouts for the stronger Go levels
 │   └── gomoku/mod.rs          # 15×15 Gomoku engine, threat AI & 3 lessons
 └── ui/
     ├── mod.rs                 # Main eframe app, top bar, coaching/academy panels
+    ├── persistence.rs         # Saves lesson progress and preferences
     ├── theme.rs               # Walnut, Midnight, Sakura Zen palettes
     ├── chess_renderer.rs      # Vector Staunton pieces, eval bar, guide arrows
     └── board_renderers.rs     # Checkers, Chinese Checkers, Go, Gomoku renderers
